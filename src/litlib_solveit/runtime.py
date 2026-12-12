@@ -71,6 +71,39 @@ def _is_litlib_call_node(node: ast.AST) -> bool:
     )
 
 
+def _is_direct_return_call(caller_source: str | None) -> bool:
+    """Return True if `caller_source` is strictly a single `%return $foo(...)` or `%return $!foo(...)` cell."""
+    if not caller_source or not caller_source.strip():
+        return False
+    try:
+        rewritten = transform_source(caller_source)
+        tree = ast.parse(rewritten)
+    except SyntaxError:
+        return False
+    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.Expr):
+        return False
+    emit_node = tree.body[0].value
+    if not (
+        isinstance(emit_node, ast.Call)
+        and isinstance(emit_node.func, ast.Attribute)
+        and isinstance(emit_node.func.value, ast.Name)
+        and emit_node.func.value.id == "__litlib__"
+        and emit_node.func.attr in ("emit", "aemit")
+        and len(emit_node.args) == 1
+    ):
+        return False
+    arg0 = emit_node.args[0]
+    if not _is_litlib_call_node(arg0):
+        return False
+    inner = arg0.value if isinstance(arg0, ast.Await) else arg0
+    assert isinstance(inner, ast.Call)
+    for child in (*inner.args, *(kw.value for kw in inner.keywords)):
+        for sub in ast.walk(child):
+            if _is_litlib_call_node(sub):
+                return False
+    return True
+
+
 def _needs_caller_replay(caller_source: str | None) -> bool:
     """Return True if the caller cell has multiple statements, multiple `$` calls, or nested `$` calls.
 
@@ -347,6 +380,7 @@ class ActiveFrame:
     hidden_above: list[dict[str, Any]] = field(default_factory=list)  # [{id, skipped, i_collapsed, o_collapsed}]
     inputs_bound: dict[str, Any] = field(default_factory=dict)
     replay_caller: bool = False
+    direct_parent_return: bool = False
     explicit_edit: bool = False
     raw_call_name: str = ""
 
@@ -361,6 +395,7 @@ class ActiveFrame:
             "inserted_msgids": list(self.inserted_msgids),
             "hidden_above": list(self.hidden_above),
             "replay_caller": self.replay_caller,
+            "direct_parent_return": self.direct_parent_return,
             "explicit_edit": self.explicit_edit,
             "raw_call_name": self.raw_call_name,
         }
@@ -787,9 +822,10 @@ class LitlibRuntime:
                 pass
         # `_needs_caller_replay` already returns False for standalone `$!foo()` / `res = $!foo()`,
         # while returning True for `%return $!step2()` or `a = $!step1()\nb = $step2(a)`!
-        replay_caller = force_replay or _needs_caller_replay(caller_source)
+        direct_parent_return = bool(self._frame_stack) and not force_replay and _is_direct_return_call(caller_source)
+        replay_caller = (not direct_parent_return) and (force_replay or _needs_caller_replay(caller_source))
         # When caller will be replayed cleanly after `%return`, don't double-bind `_assign` prematurely
-        eff_assign = None if replay_caller else assign_target
+        eff_assign = None if (replay_caller or direct_parent_return) else assign_target
 
         fid = uuid.uuid4().hex[:8]
         eff_focus = focus_override or self.config.focus_mode
@@ -884,6 +920,7 @@ class LitlibRuntime:
             hidden_above=hidden_above,
             inputs_bound=inputs_bound,
             replay_caller=replay_caller,
+            direct_parent_return=direct_parent_return,
             explicit_edit=explicit_edit,
             raw_call_name=raw_call_name or call_name,
         )
@@ -908,7 +945,12 @@ class LitlibRuntime:
     # `%return` & `%litlib_abort`
     # ------------------------------------------------------------------
 
-    async def _acollect_frame_slice(self, frame: ActiveFrame) -> tuple[list[dict[str, Any]], list[str]]:
+    async def _acollect_frame_slice(
+        self,
+        frame: ActiveFrame,
+        *,
+        return_msgid: str | None = None,
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         """Return `(content_messages_to_save, all_frame_msgids_including_header)`."""
         if not self.dh.available or not frame.header_msgid:
             return [], []
@@ -921,7 +963,7 @@ class LitlibRuntime:
         if start_idx is None:
             return [], list(frame.inserted_msgids)
 
-        curr_mid = await self.dh.current_msgid()
+        curr_mid = return_msgid or await self.dh.current_msgid()
         end_idx = start_idx
         for i in range(start_idx + 1, len(all_msgs)):
             mid = all_msgs[i].get("id")
@@ -951,6 +993,7 @@ class LitlibRuntime:
         *,
         on_return: str | None = None,
         return_type: str | None = None,
+        _return_msgid: str | None = None,
     ) -> Any:
         """Finish the active Mode A frame: save `.ipynb`, compile, index, restore parent RAM, fold/delete."""
         del return_type  # Parsed directly from the `%return` cell source during compile/index
@@ -959,7 +1002,7 @@ class LitlibRuntime:
 
         frame = self._frame_stack[-1]
         eff_action = on_return or self.config.on_return
-        to_save, all_frame_ids = await self._acollect_frame_slice(frame)
+        to_save, all_frame_ids = await self._acollect_frame_slice(frame, return_msgid=_return_msgid)
 
         # 1. Save full literate dialog to `notebooks/<call_name>.ipynb` & compile
         if to_save:
@@ -1013,7 +1056,7 @@ class LitlibRuntime:
                 for mid in all_frame_ids[1:]:
                     await self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
 
-            if frame.replay_caller and frame.caller_msgid:
+            if (frame.direct_parent_return or frame.replay_caller) and frame.caller_msgid:
                 # If returning from an explicit `$!child` inside a parent frame (e.g. `%return $!step2()` inside `$!step1()`),
                 # drop the one-shot `!` from the parent cell so saving `step1.ipynb` stores clean `$step2()`.
                 if frame.explicit_edit and has_parent_frame:
@@ -1028,8 +1071,14 @@ class LitlibRuntime:
                             await self.dh.update_msg(frame.caller_msgid, content=new_src)
                     except Exception:
                         pass
-                self._replay_return_values[(frame.caller_msgid, frame.call_name)] = value
-                await self.dh.run_cells(frame.caller_msgid)
+
+                if frame.direct_parent_return and self._frame_stack:
+                    # Directly complete the parent frame's `%return $child()` right inside this post-run loop
+                    # (zero `run_cells` round-trip, works to arbitrary nesting depth!).
+                    await self.aemit(value, _return_msgid=frame.caller_msgid)
+                else:
+                    self._replay_return_values[(frame.caller_msgid, frame.call_name)] = value
+                    await self.dh.run_cells(frame.caller_msgid)
             elif eff_action == "delete" and frame.caller_msgid:
                 await self.dh.focus_cell(frame.caller_msgid, edit=False)
 
