@@ -1104,6 +1104,54 @@ def test_private_underscore_and_archive_restore(tmp_path: Path, capsys: pytest.C
     unload_ipython_extension(ip)
 
 
+def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> None:
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+
+    # 1. Calling a brand-new `$scale(xs, factor=2)` infers `factor=2` default automatically!
+    ip.run_cell("xs = [1, 2, 3]")
+    m_call = dh.add_msg("scaled = $scale(xs, factor=2)", msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell("scaled = $scale(xs, factor=2)")
+    header_m = dh.msgs[1]
+    assert "$scale(xs, factor=2)" in header_m["content"]
+
+    ret_m = dh.msgs[-1]
+    dh.update_msg(ret_m["id"], content="%return [x * factor for x in xs]")
+    dh.current_id = ret_m["id"]
+    ip.run_cell("%return [x * factor for x in xs]")
+
+    assert ip.user_ns["scaled"] == [2, 4, 6]
+    # Calling without `factor` now uses inferred default `2`!
+    assert ip.run_cell("$scale([4, 5])") == [8, 10]
+    assert ip.run_cell("$scale([4, 5], factor=10)") == [40, 50]
+
+    # 2. Mixed literal + non-literal kwargs reorder cleanly so Python signature is always valid
+    bound, spec, _ = rt._bind_arguments((1,), {"factor": 2, "data": [10, 20]}, existing_inputs=None, arg_names=("x",))
+    assert bound == {"x": 1, "factor": 2, "data": [10, 20]}
+    assert spec == "x, data, factor=2"
+
+    # 3. `# inputs:` sharing a cell with body code preserves lines 2+ on `$!` arity mismatch (and keeps valid Python sig!)
+    nb_p = tmp_path / "notebooks" / "combo.ipynb"
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "code", "content": "# inputs: xs: list[float], factor: float = 2.0\nscaled = [x * factor for x in xs]"},
+                {"msg_type": "code", "content": "%return scaled"},
+            ]
+        ),
+        nb_p,
+    )
+    m_edit = dh.add_msg("$!combo(xs, 3, 99)", msg_type="code")
+    dh.current_id = m_edit
+    ip.run_cell("$!combo(xs, 3, 99)")
+    unfolded_in = dh.msgs[-2]["content"]
+    assert unfolded_in == "# inputs: xs: list[float], factor: float, arg2\nscaled = [x * factor for x in xs]"
+    ip.run_cell("%revert")
+
+    unload_ipython_extension(ip)
+
+
+
 
 
 

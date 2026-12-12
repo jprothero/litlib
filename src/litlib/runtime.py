@@ -7,6 +7,7 @@ import asyncio
 import html
 import inspect
 import json
+import math
 import os
 import re
 import traceback
@@ -701,14 +702,21 @@ class LitlibRuntime:
                     used.add(nm)
                     out[nm] = val
                 out.update(kwargs)
-                spec_parts = [
-                    existing_by_name[k].format_param() if k in existing_by_name else k
-                    for k in out.keys()
-                ]
-                return out, ", ".join(spec_parts), True
+                # Build `(name, annotation, default_expr)` preserving annotations & trailing defaults safely
+                param_items: list[tuple[str, str | None, str | None]] = []
+                for k in out.keys():
+                    if k in existing_by_name:
+                        ep = existing_by_name[k]
+                        param_items.append((k, ep.annotation, ep.default_expr))
+                    elif k in kwargs:
+                        param_items.append((k, None, self._infer_literal_default(kwargs[k])))
+                    else:
+                        param_items.append((k, None, None))
+                return out, self._format_valid_signature(param_items), True
 
         bound_map: dict[str, Any] = {}
         used_new: set[str] = set()
+        pos_items: list[tuple[str, str | None, str | None]] = []
         for idx, val in enumerate(args):
             cand = arg_names[idx] if idx < len(arg_names) and arg_names[idx] else f"arg{idx}"
             nm = cand
@@ -718,11 +726,52 @@ class LitlibRuntime:
                 suffix += 1
             used_new.add(nm)
             bound_map[nm] = val
+            pos_items.append((nm, None, None))
+        kw_required: list[tuple[str, str | None, str | None]] = []
+        kw_defaulted: list[tuple[str, str | None, str | None]] = []
         for k, v in kwargs.items():
             bound_map[k] = v
+            dflt = self._infer_literal_default(v)
+            if dflt is not None:
+                kw_defaulted.append((k, None, dflt))
+            else:
+                kw_required.append((k, None, None))
         # If an existing notebook had 0 inputs (`# inputs:`) and is now called with args, mark sig_changed!
         sig_changed = bool(bound_map) and (existing_inputs is not None)
-        return bound_map, ", ".join(bound_map.keys()), sig_changed
+        spec_str = self._format_valid_signature(pos_items + kw_required + kw_defaulted)
+        return bound_map, spec_str, sig_changed
+
+    @staticmethod
+    def _infer_literal_default(val: Any) -> str | None:
+        """Infer a clean Python literal default for scalar keyword arguments (e.g. `factor=2`, `sep=','`)."""
+        if val is None or isinstance(val, (bool, int)):
+            return repr(val)
+        if isinstance(val, float) and math.isfinite(val):
+            return repr(val)
+        if isinstance(val, str) and len(val) <= 40 and "\n" not in val and "\r" not in val:
+            return repr(val)
+        return None
+
+    @staticmethod
+    def _format_valid_signature(items: list[tuple[str, str | None, str | None]]) -> str:
+        """Format `(name, annotation, default_expr)` list, dropping non-trailing defaults so Python syntax stays valid."""
+        seen_required = False
+        cleaned_rev: list[tuple[str, str | None, str | None]] = []
+        for nm, ann, dflt in reversed(items):
+            if dflt is None:
+                seen_required = True
+                cleaned_rev.append((nm, ann, None))
+            elif seen_required:
+                cleaned_rev.append((nm, ann, None))
+            else:
+                cleaned_rev.append((nm, ann, dflt))
+        parts: list[str] = []
+        for nm, ann, dflt in reversed(cleaned_rev):
+            s = f"{nm}: {ann}" if ann else nm
+            if dflt is not None:
+                s = f"{s} = {dflt}" if ann else f"{s}={dflt}"
+            parts.append(s)
+        return ", ".join(parts)
 
     def call(
         self,
@@ -934,7 +983,13 @@ class LitlibRuntime:
                     cell_content = cell_msg["content"]
                     is_in_cell = cell_msg["msg_type"] == "code" and parse_inputs_cell(cell_content) is not None
                     if is_in_cell and sig_changed and not updated_inputs:
-                        cell_content = self._format_inputs_cell(inputs_spec)
+                        cell_lines = cell_content.splitlines()
+                        first_ln = cell_lines[0].strip() if cell_lines else ""
+                        if first_ln.startswith("%%inputs"):
+                            cell_content = f"%%inputs\n{inputs_spec}".rstrip()
+                        else:
+                            new_first = f"%inputs {inputs_spec}".strip() if first_ln.startswith("%inputs") else f"# inputs: {inputs_spec}".rstrip()
+                            cell_content = "\n".join([new_first, *cell_lines[1:]]) if len(cell_lines) > 1 else new_first
                         updated_inputs = True
                     mid = await self.dh.add_msg(
                         cell_content,

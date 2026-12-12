@@ -73,7 +73,7 @@ Open any dialog in that folder — `CRAFT.ipynb` automatically loads `%load_ext 
 - **Nested `%return $!step2()` chaining:** stepping into `$!step2()` inside `$!step1()` unwinds straight back through `step1` on `%return`, while keeping `$!step2()` intact in `step1.ipynb` (compiled `$step1()` runs `$step2()` normally without unfolding).
 
 ### Inputs Metadata (Zero Boilerplate)
-- By default (`inputs_style = "meta"`), parameter signatures are inferred from your call arguments and stored in `.ipynb` metadata (`metadata["litlib"]["inputs"]`), keeping new sub-notebooks to 3 clean cells.
+- By default (`inputs_style = "meta"`), parameter signatures — including literal keyword defaults like `$scale(xs, factor=2)` — are inferred from your call arguments and stored in `.ipynb` metadata (`metadata["litlib"]["inputs"]`), keeping new sub-notebooks to 3 clean cells.
 - Need explicit defaults or type annotations? Add `# inputs: xs: list[float], scale: float = 1.0` (or `%inputs ...`) in cell 0 anytime — explicit declarations always take precedence, and `$!edit` auto-updates mismatched signatures while preserving matching defaults/types.
 
 ### Safe `CRAFT.ipynb` &amp; Upgrades
