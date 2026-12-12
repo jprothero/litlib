@@ -463,21 +463,23 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     assert any(m["msg_type"] == "prompt" for m in saved_msgs)
     assert ip.run_cell("$clean_pos([10, -5, 20])") == [10, 20]
 
-    # 2. Now test `$!clean_pos` edit + `%return --delete`!
+    # 2. Now test `$!clean_pos` edit + `%return --delete` (with a trailing cell to verify focus advances past caller!)
     before_count = len(dh.msgs)
     m_edit = dh.add_msg("res2 = $!clean_pos([-1, 4, 5])", msg_type="code")
+    m_after = dh.add_msg("print(res2)", msg_type="code")
     dh.current_id = m_edit
     ip.run_cell("res2 = $!clean_pos([-1, 4, 5])")
-    assert len(dh.msgs) > before_count + 1  # unfolded exact existing cells including prompt!
-    assert any(m["msg_type"] == "prompt" for m in dh.msgs[before_count + 1 :])
+    assert len(dh.msgs) > before_count + 2  # unfolded exact existing cells including prompt!
+    assert any(m["msg_type"] == "prompt" for m in dh.msgs[before_count + 1 : -1])
 
-    last_ret = dh.msgs[-1]
+    last_ret = dh.msgs[-2]  # `%return` cell sits right before `m_after`
     dh.update_msg(last_ret["id"], content="%return --delete [x * 10 for x in raw if x > 0]")
     dh.current_id = last_ret["id"]
     ip.run_cell("%return --delete [x * 10 for x in raw if x > 0]")
 
-    # Builder cells were completely deleted!
-    assert len(dh.msgs) == before_count + 1
+    # Builder cells were completely deleted, and focus advanced to `m_after` (not back to `m_edit`!)
+    assert len(dh.msgs) == before_count + 2
+    assert f'"{m_after}"' in dh.browser_scripts[-1]
     assert ip.user_ns["res2"] == [40, 50]
     assert ip.run_cell("$clean_pos([2, -3])") == [20]
 

@@ -1079,11 +1079,12 @@ class LitlibRuntime:
             await self._aclear_caller_banner(frame.caller_msgid, frame.frame_id)
             if not self.dh.available or not all_frame_ids:
                 return
+            boundary_id: str | None = None
             if eff_action == "delete":
                 await self.dh.del_msgs(all_frame_ids)
             else:
                 header_id = all_frame_ids[0]
-                await self.dh.add_msg(
+                boundary_id = await self.dh.add_msg(
                     f"#### ↳ Call `${frame.call_name}`", msg_type="note", msgid=all_frame_ids[-1], position="after",
                     skipped=1,
                     meta={"litlib_role": "boundary", "litlib_frame": frame.frame_id},
@@ -1107,8 +1108,21 @@ class LitlibRuntime:
                 else:
                     self._replay_return_values[(frame.caller_msgid, frame.call_name)] = value
                     await self.dh.run_cells(frame.caller_msgid)
-            elif eff_action == "delete" and frame.caller_msgid:
-                await self.dh.focus_cell(frame.caller_msgid, edit=False)
+            elif frame.caller_msgid:
+                # Advance focus to the cell right after the completed `$` call (Shift+Enter flow),
+                # falling back to `caller_msgid` only if it is the last cell in the dialog.
+                anchor_id = frame.caller_msgid if eff_action == "delete" else (boundary_id or frame.caller_msgid)
+                target_mid = frame.caller_msgid
+                try:
+                    msgs = await self.dh.find_msgs()
+                    for i, m in enumerate(msgs):
+                        if str(m.get("id") or "") == anchor_id:
+                            if i + 1 < len(msgs) and msgs[i + 1].get("id"):
+                                target_mid = str(msgs[i + 1]["id"])
+                            break
+                except Exception:
+                    pass
+                await self.dh.focus_cell(target_mid, edit=False)
 
         await self._aschedule_post_run(_cleanup_ui)
         return value
