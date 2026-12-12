@@ -432,6 +432,7 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     assert f'"{body_m["id"]}"' in focus_js
     assert f'"{ret_m["id"]}"' in focus_js
     assert f'"{m_call}"' in focus_js and 'block: "start"' in focus_js
+    assert "const recordFrameKey = true;" in focus_js
 
     # Author inline: add a SolveIt AI prompt + exploratory check + exported implementation
     m_prompt = dh.add_msg("Filter positives cleanly", msg_type="prompt", msgid=body_m["id"], output="Use a list comp.")
@@ -472,6 +473,7 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     assert len(dh.msgs) > before_count + 2  # unfolded exact existing cells including prompt!
     assert any(m["msg_type"] == "prompt" for m in dh.msgs[before_count + 1 : -1])
 
+    edit_frame_id = rt._frame_stack[-1].frame_id
     last_ret = dh.msgs[-2]  # `%return` cell sits right before `m_after`
     dh.update_msg(last_ret["id"], content="%return --delete [x * 10 for x in raw if x > 0]")
     dh.current_id = last_ret["id"]
@@ -479,8 +481,11 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
 
     # Builder cells were completely deleted, and focus advances to `m_after` on Shift+Enter (stays on `m_edit` on Ctrl+Enter!)
     assert len(dh.msgs) == before_count + 2
-    assert f'defaultId = "_" + "{m_after}"' in dh.browser_scripts[-1]
-    assert f'stayId = "{m_edit}"' in dh.browser_scripts[-1]
+    ret_js = dh.browser_scripts[-1]
+    assert f'const frameId = "{edit_frame_id}";' in ret_js
+    assert "const recordFrameKey = false;" in ret_js
+    assert f'defaultId = "_" + "{m_after}"' in ret_js
+    assert f'stayId = "{m_edit}"' in ret_js
     assert ip.user_ns["res2"] == [40, 50]
     assert ip.run_cell("$clean_pos([2, -3])") == [20]
 

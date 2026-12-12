@@ -220,27 +220,11 @@ class DialogHelperBridge:
         res = getattr(self._dh, fn_name)(*args, **kwargs)
         return await res if inspect.isawaitable(res) else res
 
-    async def focus_cell(
-        self,
-        mid: str,
-        *,
-        edit: bool = True,
-        wait_for_mid: str | None = None,
-        scroll_top_mid: str | None = None,
-        stay_mid: str | None = None,
-    ) -> None:
-        """Select/focus a SolveIt message cell.
-
-        - `wait_for_mid`: wait until this message (e.g. last inserted `%return`) is also in the DOM.
-        - `scroll_top_mid`: align this message (e.g. `$` caller) to the top only if needed.
-        - `stay_mid`: if the user ran `%return` with Ctrl/Cmd+Enter (run-in-place), focus `stay_mid` instead of `mid`.
-        """
-        if not hasattr(self._dh, "browser"):
-            return
-        js = r"""
+    _KEY_TRACKER_JS = r"""
         if (!window.__litlibKeyTrackInstalled) {
             window.__litlibKeyTrackInstalled = true;
             window.__litlibLastRunKey = {shift: true, ctrl: false, ts: 0};
+            window.__litlibFrameRunInPlace = {};
             document.addEventListener("keydown", (e) => {
                 if (e.key === "Enter" && (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey)) {
                     window.__litlibLastRunKey = {
@@ -251,10 +235,53 @@ class DialogHelperBridge:
                 }
             }, true);
         }
+    """
+
+    async def install_key_tracker(self) -> None:
+        """Install the idempotent Enter-modifier tracker in SolveIt's tab so the very first `$` call is tracked."""
+        if not hasattr(self._dh, "browser"):
+            return
+        await self._acall("browser", self._KEY_TRACKER_JS, wait=False)
+
+    async def focus_cell(
+        self,
+        mid: str,
+        *,
+        edit: bool = True,
+        wait_for_mid: str | None = None,
+        scroll_top_mid: str | None = None,
+        stay_mid: str | None = None,
+        frame_id: str | None = None,
+        record_frame_key: bool = False,
+    ) -> None:
+        """Select/focus a SolveIt message cell.
+
+        - `wait_for_mid`: wait until this message (e.g. last inserted `%return`) is also in the DOM.
+        - `scroll_top_mid`: align this message (e.g. `$` caller) to the top only if needed.
+        - `record_frame_key`: snapshot whether the `$` caller was invoked with Ctrl/Cmd+Enter (run-in-place).
+        - `stay_mid`: on `%return`, focus `stay_mid` if the original `$` call was run-in-place, else advance to `mid`.
+        """
+        if not hasattr(self._dh, "browser"):
+            return
+        js = self._KEY_TRACKER_JS + (
+            r"""
+        const frameId = %s;
+        const recordFrameKey = %s;
+        const lastKey = window.__litlibLastRunKey || {};
+        if (recordFrameKey && frameId) {
+            window.__litlibFrameRunInPlace[frameId] = !!(
+                lastKey.ctrl && !lastKey.shift && (Date.now() - (lastKey.ts || 0) < 15000)
+            );
+        }
         const defaultId = "_" + %s;
         const stayId = %s ? ("_" + %s) : null;
-        const lastKey = window.__litlibLastRunKey || {};
-        const ranInPlace = !!(stayId && lastKey.ctrl && !lastKey.shift && (Date.now() - (lastKey.ts || 0) < 15000));
+        let ranInPlace = false;
+        if (stayId && frameId && window.__litlibFrameRunInPlace) {
+            ranInPlace = !!window.__litlibFrameRunInPlace[frameId];
+            delete window.__litlibFrameRunInPlace[frameId];
+        } else if (!recordFrameKey && frameId && window.__litlibFrameRunInPlace) {
+            delete window.__litlibFrameRunInPlace[frameId];
+        }
         const id = ranInPlace ? stayId : defaultId;
         const wantEdit = %s;
         const waitId = %s ? ("_" + %s) : null;
@@ -296,15 +323,19 @@ class DialogHelperBridge:
             }
         }
         focusTarget();
-        """ % (
-            json.dumps(mid),
-            json.dumps(stay_mid),
-            json.dumps(stay_mid),
-            "true" if edit else "false",
-            json.dumps(wait_for_mid),
-            json.dumps(wait_for_mid),
-            json.dumps(scroll_top_mid),
-            json.dumps(scroll_top_mid),
+        """
+            % (
+                json.dumps(frame_id),
+                "true" if record_frame_key else "false",
+                json.dumps(mid),
+                json.dumps(stay_mid),
+                json.dumps(stay_mid),
+                "true" if edit else "false",
+                json.dumps(wait_for_mid),
+                json.dumps(wait_for_mid),
+                json.dumps(scroll_top_mid),
+                json.dumps(scroll_top_mid),
+            )
         )
         await self._acall("browser", js, wait=False)
 
@@ -989,6 +1020,8 @@ class LitlibRuntime:
                         edit=(focus_msgid != header_msgid),
                         wait_for_mid=last_inserted,
                         scroll_top_mid=top_anchor,
+                        frame_id=frame.frame_id,
+                        record_frame_key=True,
                     )
             await self._aschedule_post_run(_focus_body)
 
@@ -1147,7 +1180,7 @@ class LitlibRuntime:
                             break
                 except Exception:
                     pass
-                await self.dh.focus_cell(target_mid, edit=False, stay_mid=frame.caller_msgid)
+                await self.dh.focus_cell(target_mid, edit=False, stay_mid=frame.caller_msgid, frame_id=frame.frame_id)
 
         await self._aschedule_post_run(_cleanup_ui)
         return value
@@ -1172,7 +1205,7 @@ class LitlibRuntime:
                 if ids_to_del:
                     await self.dh.del_msgs(ids_to_del)
                 if frame.caller_msgid:
-                    await self.dh.focus_cell(frame.caller_msgid, edit=False)
+                    await self.dh.focus_cell(frame.caller_msgid, edit=False, frame_id=frame.frame_id)
 
             await self._aschedule_post_run(_cleanup_revert)
             return _LitlibCard(f"↩ Reverted ${frame.call_name}", "Parent scope and dialog state restored.", tone="amber")
