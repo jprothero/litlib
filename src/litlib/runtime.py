@@ -683,6 +683,7 @@ class LitlibRuntime:
         arg_names: tuple[str, ...],
         kw_literals: tuple[str, ...] = (),
         explicit_edit: bool = False,
+        call_name: str = "",
     ) -> tuple[dict[str, Any], str, bool]:
         """Bind call arguments into `(inputs_dict, inputs_spec_str, sig_changed)` for Mode A unfolding."""
         kw_literal_set = set(kw_literals)
@@ -733,7 +734,12 @@ class LitlibRuntime:
                     elif idx < len(existing_inputs.params):
                         cand = existing_inputs.params[idx].name
                     else:
-                        cand = f"arg{idx}"
+                        label = f"${call_name}: " if call_name else ""
+                        raise ValueError(
+                            f"{label}positional argument #{idx + 1} ({val!r}) has no parameter name — "
+                            "arguments must be named (pass a variable or keyword argument like `name=value`) "
+                            "when creating or adding parameters."
+                        )
                     nm = cand
                     suffix = 1
                     while nm in used:
@@ -759,7 +765,15 @@ class LitlibRuntime:
         used_new: set[str] = set()
         pos_items: list[tuple[str, str | None, str | None]] = []
         for idx, val in enumerate(args):
-            cand = arg_names[idx] if idx < len(arg_names) and arg_names[idx] else f"arg{idx}"
+            if idx < len(arg_names) and arg_names[idx]:
+                cand = arg_names[idx]
+            else:
+                label = f"${call_name}: " if call_name else ""
+                raise ValueError(
+                    f"{label}positional argument #{idx + 1} ({val!r}) has no parameter name — "
+                    "arguments must be named (pass a variable or keyword argument like `name=value`) "
+                    "when creating or adding parameters."
+                )
             nm = cand
             suffix = 1
             while nm in used_new:
@@ -1124,6 +1138,7 @@ class LitlibRuntime:
             arg_names=arg_names,
             kw_literals=kw_literals,
             explicit_edit=explicit_edit,
+            call_name=call_name,
         )
 
         caller_msgid = await self.dh.current_msgid()

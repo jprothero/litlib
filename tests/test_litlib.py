@@ -538,10 +538,11 @@ def test_mode_a_auto_unfold_on_error_including_nested_calls(tmp_path: Path) -> N
 def test_revert_full_slice_and_crash_recovery(tmp_path: Path) -> None:
     ip, dh, rt = _setup_mock_solveit(tmp_path)
 
+    ip.run_cell("val = 42")
     m_above = dh.add_msg("Parent context", msg_type="note")
-    m_call = dh.add_msg("$step_x(42)", msg_type="code")
+    m_call = dh.add_msg("$step_x(val)", msg_type="code")
     dh.current_id = m_call
-    ip.run_cell("$step_x(42)")
+    ip.run_cell("$step_x(val)")
 
     assert dh.read_msg(id=m_above)["skipped"] == 0  # type: ignore[index]
     assert len(dh.msgs) == 2 + 3  # caller + above + [header, body, %return]
@@ -556,7 +557,7 @@ def test_revert_full_slice_and_crash_recovery(tmp_path: Path) -> None:
 
     # 2. Simulate kernel restart (wipe in-memory stack!) -> `%revert` recovers cleanly from disk checkpoint!
     dh.current_id = m_call
-    ip.run_cell("$step_x(42)")
+    ip.run_cell("$step_x(val)")
     assert len(dh.msgs) == 5
     rt._frame_stack.clear()
     ip.run_cell("%revert")
@@ -648,16 +649,17 @@ def test_async_dialoghelper_bridge_unwraps_via_run_sync(tmp_path: Path) -> None:
     rt.index = NotebookIndex(tmp_path)
     rt.dh._dh = AsyncMockDialogHelper()
 
-    m_call = inner.add_msg("y = $double(21)", msg_type="code")
+    ip.run_cell("x = 21")
+    m_call = inner.add_msg("y = $double(x)", msg_type="code")
     inner.current_id = m_call
-    ip.run_cell("y = $double(21)")
-    assert ip.user_ns["arg0"] == 21
+    ip.run_cell("y = $double(x)")
+    assert ip.user_ns["x"] == 21
     assert len(inner.msgs) == 4  # caller + [header, body, %return] (meta inputs!)
 
     ret_m = inner.msgs[-1]
-    inner.update_msg(ret_m["id"], content="%return arg0 * 2")
+    inner.update_msg(ret_m["id"], content="%return x * 2")
     inner.current_id = ret_m["id"]
-    assert ip.run_cell("%return arg0 * 2") == 42
+    assert ip.run_cell("%return x * 2") == 42
     assert ip.user_ns["y"] == 42
     assert '<a href="/d/notebooks/double.ipynb">Open</a>' in rt.search("double")._repr_html_()
 
@@ -1204,11 +1206,20 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     # Valid `int` passes `float` annotation cleanly
     assert ip.run_cell("$combo([1, 2], factor=3)") == [3, 6]
 
-    m_edit = dh.add_msg("$!combo(xs, 3, 99)", msg_type="code")
+    # Unnamed positional literals must error (never invent `arg0`/`arg2`) when creating or adding parameters!
+    with pytest.raises(ValueError, match=r"arguments must be named"):
+        ip.run_cell("$brand_new(42)")
+    assert len(rt._frame_stack) == 0
+    with pytest.raises(ValueError, match=r"arguments must be named"):
+        ip.run_cell("$!combo(xs, 3, 99)")
+    assert len(rt._frame_stack) == 0
+
+    ip.run_cell("extra = 99")
+    m_edit = dh.add_msg("$!combo(xs, 3, extra)", msg_type="code")
     dh.current_id = m_edit
-    ip.run_cell("$!combo(xs, 3, 99)")
+    ip.run_cell("$!combo(xs, 3, extra)")
     unfolded_in = dh.msgs[-2]["content"]
-    assert unfolded_in == "# inputs: xs: list[float], factor: float, arg2\nscaled = [x * factor for x in xs]"
+    assert unfolded_in == "# inputs: xs: list[float], factor: float, extra\nscaled = [x * factor for x in xs]"
     ip.run_cell("%revert")
 
     unload_ipython_extension(ip)
