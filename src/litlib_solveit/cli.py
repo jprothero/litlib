@@ -303,6 +303,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--force-craft", action="store_true", help="Overwrite entire CRAFT.ipynb instead of merging managed cells")
     p_init.add_argument("--remove-craft", action="store_true", help="Remove only litlib_solveit managed cells from CRAFT.ipynb")
     p_init.add_argument("--reset-config", action="store_true", help="Reset .litlib.toml back to package defaults")
+    p_init.add_argument("--verbose", "--json", dest="verbose", action="store_true", help="Print full JSON details")
 
     p_search = sub.add_parser("search", help="Search sub-notebooks under notebooks/")
     p_search.add_argument("query", help="Search query")
@@ -332,7 +333,26 @@ def main(argv: list[str] | None = None) -> int:
             remove_craft=bool(args.remove_craft),
             reset_config=bool(args.reset_config),
         )
-        print(json.dumps(res, indent=2))
+        if args.verbose:
+            print(json.dumps(res, indent=2))
+        elif args.remove_craft:
+            n_rem = res["craft"].get("removed", 0)
+            print(f"litlib_solveit: removed {n_rem} managed cell(s) from {res['craft_notebook']}")
+        else:
+            craft = res["craft"]
+            s = res["settings"]
+            extra = []
+            if craft.get("user_cells_preserved"):
+                extra.append(f"{craft['user_cells_preserved']} user cell(s) preserved")
+            if craft.get("customized_preserved"):
+                extra.append(f"kept customized: {', '.join(craft['customized_preserved'])}")
+            craft_note = f"{craft['action']}" + (f" ({'; '.join(extra)})" if extra else "")
+            print(
+                f"litlib_solveit initialized in {res['root']}\n"
+                f"  {s['notebooks_dir']}/: {res['indexed_notebooks']} notebook(s) indexed\n"
+                f"  CRAFT.ipynb: {craft_note}\n"
+                f"  .litlib.toml: inputs={s['inputs_style']}, on_return={s['on_return']}, focus_mode={s['focus_mode']}"
+            )
         return 0
 
     if args.command == "search":

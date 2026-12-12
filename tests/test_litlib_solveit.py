@@ -555,10 +555,15 @@ def test_focus_mode_and_crash_recovery_revert(tmp_path: Path) -> None:
 def test_cli_init_craft_notebook_and_flags(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     rc = cli_main(["init", str(tmp_path), "--inputs-style", "magic", "--on-return", "delete"])
     assert rc == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["craft_written"] is True
+    human_out = capsys.readouterr().out
+    assert "litlib_solveit initialized" in human_out and "{" not in human_out
     assert (tmp_path / "notebooks").is_dir()
     assert (tmp_path / "CRAFT.ipynb").is_file()
+
+    # `--verbose` / `--json` prints full JSON details
+    assert cli_main(["init", str(tmp_path), "--verbose"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["craft_written"] is True
 
     cfg = load_config(tmp_path)
     assert cfg.inputs_style == "magic" and cfg.on_return == "delete" and cfg.autoreload is True and cfg.pycachy is True
@@ -840,7 +845,7 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
     )
 
     # Running `litlib init` merges managed cells WITHOUT overwriting user cells or duplicating `%autoreload`!
-    assert cli_main(["init", str(proj)]) == 0
+    assert cli_main(["init", str(proj), "--json"]) == 0
     res = json.loads(capsys.readouterr().out)
     assert res["craft"]["action"] == "merged"
     assert res["craft"]["user_cells_preserved"] == 2
@@ -875,7 +880,7 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
     assert any("hand-edited without pycachy" in c.source for c in nb_after.cells)
     assert not any("enable_cachy" in c.source for c in nb_after.cells)
     # Re-running `litlib init` also preserves the hand-edited setup cell!
-    assert cli_main(["init", str(proj)]) == 0
+    assert cli_main(["init", str(proj), "--verbose"]) == 0
     reinit = json.loads(capsys.readouterr().out)
     assert "setup" in reinit["craft"]["customized_preserved"]
     assert not any("enable_cachy" in c.source for c in read_notebook(craft).cells)
@@ -883,7 +888,7 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
     assert sync_craft_on_load(proj, cfg, version="0.2.1") == "ok"
 
     # 3. `--remove-craft` removes ONLY managed cells, leaving both user cells untouched!
-    assert cli_main(["init", str(proj), "--remove-craft"]) == 0
+    assert cli_main(["init", str(proj), "--remove-craft", "--json"]) == 0
     rem = json.loads(capsys.readouterr().out)
     assert rem["craft"]["removed"] == 2
     nb_rem = read_notebook(craft)
