@@ -246,6 +246,34 @@ def sync_craft_on_load(root_dir: Path, cfg: LitlibConfig, *, version: str = PACK
     return "synced"
 
 
+def ensure_gitignore(root: Path, cfg: LitlibConfig) -> dict[str, Any]:
+    """Ensure litlib cache/index artifacts are ignored in `.gitignore`, appending only missing entries."""
+    gi_path = root / ".gitignore"
+    required = [".litlib_cache/", ".litlib_index/"]
+    if cfg.pycachy:
+        required.append("cachy.jsonl")
+
+    if not gi_path.is_file():
+        gi_path.write_text("# litlib\n" + "\n".join(required) + "\n", encoding="utf-8")
+        return {"action": "created", "changed": True, "added": required}
+
+    raw = gi_path.read_text(encoding="utf-8")
+    existing_norm = {
+        ln.strip().lstrip("/").rstrip("/")
+        for ln in raw.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    }
+    missing = [entry for entry in required if entry.rstrip("/") not in existing_norm]
+    if not missing:
+        return {"action": "unchanged", "changed": False, "added": []}
+
+    sep = "" if (not raw or raw.endswith("\n")) else "\n"
+    lead_blank = "\n" if raw.strip() else ""
+    addition = f"{sep}{lead_blank}# litlib\n" + "\n".join(missing) + "\n"
+    gi_path.write_text(raw + addition, encoding="utf-8")
+    return {"action": "updated", "changed": True, "added": missing}
+
+
 def init_workspace(
     target_dir: Path | str = ".",
     *,
@@ -282,6 +310,7 @@ def init_workspace(
     nb_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = save_config(cfg, root)
     craft_res = merge_craft_notebook(craft_path, cfg, force_overwrite=force_craft)
+    gitignore_res = ensure_gitignore(root, cfg)
 
     idx = NotebookIndex(root, notebooks_dir=cfg.notebooks_dir)
     n_indexed = idx.refresh()
@@ -292,6 +321,7 @@ def init_workspace(
         "craft_notebook": str(craft_path),
         "craft_written": bool(craft_res.get("changed", craft_res["action"] in ("created", "overwritten"))),
         "craft": craft_res,
+        "gitignore": gitignore_res,
         "indexed_notebooks": n_indexed,
         "settings": cfg.as_dict(),
     }
@@ -361,6 +391,12 @@ def main(argv: list[str] | None = None) -> int:
                     extra.append(f"kept customized: {', '.join(craft['customized_preserved'])}")
                 suffix = f" ({'; '.join(extra)})" if extra else ""
                 lines.append(f"  {verb} CRAFT.ipynb{suffix}")
+            gi = res.get("gitignore") or {}
+            if gi.get("changed"):
+                if gi["action"] == "created":
+                    lines.append(f"  Created .gitignore ({', '.join(gi['added'])})")
+                else:
+                    lines.append(f"  Updated .gitignore (added {', '.join(gi['added'])})")
             print("\n".join(lines))
         return 0
 

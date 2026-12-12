@@ -552,11 +552,24 @@ def test_cli_init_craft_notebook_and_flags(tmp_path: Path, capsys: pytest.Captur
     assert (tmp_path / "notebooks").is_dir()
     assert (tmp_path / "CRAFT.ipynb").is_file()
 
-    # Re-running `litlib init` when nothing changed must NOT claim "Updated CRAFT.ipynb"!
+    # Re-running `litlib init` when nothing changed must NOT claim "Updated CRAFT.ipynb" or ".gitignore"!
     assert cli_main(["init", str(tmp_path)]) == 0
     re_out = capsys.readouterr().out
     assert "using ./notebooks" in re_out
     assert "CRAFT.ipynb" not in re_out
+    assert ".gitignore" not in re_out
+
+    # Existing partial `.gitignore` appends ONLY missing entries (preserving existing lines & normalizing `/`)
+    gi_proj = tmp_path / "gi_partial"
+    gi_proj.mkdir()
+    (gi_proj / ".gitignore").write_text("__pycache__/\n.litlib_cache\n", encoding="utf-8")
+    assert cli_main(["init", str(gi_proj)]) == 0
+    gi_out = capsys.readouterr().out
+    assert "Updated .gitignore (added .litlib_index/, cachy.jsonl)" in gi_out
+    gi_text = (gi_proj / ".gitignore").read_text(encoding="utf-8")
+    assert gi_text.startswith("__pycache__/\n.litlib_cache\n")
+    assert ".litlib_index/" in gi_text and "cachy.jsonl" in gi_text
+    assert gi_text.count(".litlib_cache") == 1  # not duplicated!
 
     # `--verbose` / `--json` prints full JSON details with `action == "unchanged"`
     assert cli_main(["init", str(tmp_path), "--verbose"]) == 0
