@@ -11,6 +11,7 @@ import math
 import os
 import re
 import traceback
+import typing
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -731,18 +732,14 @@ class LitlibRuntime:
             used_new.add(nm)
             bound_map[nm] = val
             pos_items.append((nm, None, None))
-        kw_required: list[tuple[str, str | None, str | None]] = []
-        kw_defaulted: list[tuple[str, str | None, str | None]] = []
+        kw_items: list[tuple[str, str | None, str | None]] = []
         for k, v in kwargs.items():
             bound_map[k] = v
             dflt = self._infer_literal_default(v) if k in kw_literal_set else None
-            if dflt is not None:
-                kw_defaulted.append((k, None, dflt))
-            else:
-                kw_required.append((k, None, None))
+            kw_items.append((k, None, dflt))
         # If an existing notebook had 0 inputs (`# inputs:`) and is now called with args, mark sig_changed!
         sig_changed = bool(bound_map) and (existing_inputs is not None)
-        spec_str = self._format_valid_signature(pos_items + kw_required + kw_defaulted)
+        spec_str = self._format_valid_signature(pos_items + kw_items)
         return bound_map, spec_str, sig_changed
 
     @staticmethod
@@ -776,6 +773,64 @@ class LitlibRuntime:
                 s = f"{s} = {dflt}" if ann else f"{s}={dflt}"
             parts.append(s)
         return ", ".join(parts)
+
+    @staticmethod
+    def _matches_annotation(val: Any, ann: Any) -> bool:
+        """Best-effort runtime check for concrete/generic/union annotations (never falsely rejects unknown types)."""
+        if ann is inspect.Parameter.empty or ann is Any or ann is object:
+            return True
+        origin = typing.get_origin(ann)
+        if origin is typing.Union or str(type(ann)) == "<class 'types.UnionType'>":
+            return any(LitlibRuntime._matches_annotation(val, a) for a in typing.get_args(ann))
+        if origin is not None:
+            return isinstance(val, origin) if isinstance(origin, type) else True
+        if ann is float:
+            return isinstance(val, (int, float)) and not isinstance(val, bool)
+        if ann is int:
+            return isinstance(val, int) and not isinstance(val, bool)
+        if isinstance(ann, type):
+            return isinstance(val, ann)
+        return True
+
+    @classmethod
+    def _validate_call_args(
+        cls,
+        call_name: str,
+        entry_fn: Any,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> None:
+        """Validate argument count/names and resolvable type annotations BEFORE running the notebook body.
+
+        Raises a clean `TypeError` (with `$!` edit hint) instead of unfolding on call-site mistakes.
+        """
+        raw_sig = inspect.signature(entry_fn)
+        user_params = [p for nm, p in raw_sig.parameters.items() if nm != "__litlib__"]
+        user_sig = raw_sig.replace(parameters=user_params)
+        try:
+            bound = user_sig.bind(*args, **kwargs)
+        except TypeError as exc:
+            raise TypeError(
+                f"${call_name}{user_sig}: {exc}\n"
+                f"Tip: run `$!{call_name}(...)` to edit its inputs/signature inline."
+            ) from None
+
+        bound.apply_defaults()
+        try:
+            hints = typing.get_type_hints(entry_fn)
+        except Exception:
+            hints = {}
+        for pname, pval in bound.arguments.items():
+            ann = hints.get(pname, inspect.Parameter.empty)
+            if ann is inspect.Parameter.empty:
+                continue
+            if not cls._matches_annotation(pval, ann):
+                ann_str = getattr(ann, "__name__", str(ann))
+                raise TypeError(
+                    f"${call_name}{user_sig}: argument '{pname}' expected {ann_str}, "
+                    f"got {type(pval).__name__} ({pval!r})\n"
+                    f"Tip: run `$!{call_name}(...)` to edit its inputs/types inline."
+                )
 
     def call(
         self,
@@ -811,11 +866,29 @@ class LitlibRuntime:
                 kw_literals=_kw_literals,
             )
 
-        # 2. Existing notebook -> compile & execute cleanly (never caching errors!)
-        self._call_depth += 1
+        # 2. Existing notebook -> compile, validate call-boundary args/types cleanly (no auto-unfold on bad call args!),
+        #    then execute body (unfolding inline only if an error happens INSIDE the notebook body).
         try:
             compiled = compile_notebook(nb_path, self.root_dir, notebooks_dir=self.config.notebooks_dir)
             entry_fn = load_compiled_entry(compiled)
+        except Exception as exc:
+            raise _LitlibPendingUnfold(
+                call_name,
+                nb_path,
+                args,
+                kwargs,
+                exc,
+                is_edit=True,
+                top=self._call_depth == 0,
+                arg_names=_arg_names,
+                kw_literals=_kw_literals,
+                tb=traceback.format_exc(),
+            ) from exc
+
+        self._validate_call_args(call_name, entry_fn, args, kwargs)
+
+        self._call_depth += 1
+        try:
             return entry_fn(*args, __litlib__=self, **kwargs)
         except _LitlibPendingUnfold:
             raise  # the innermost failing `$call` unfolds, once

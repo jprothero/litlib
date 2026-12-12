@@ -1138,7 +1138,7 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     assert "$scale_var(xs, factor)" in dh.msgs[-3]["content"]
     ip.run_cell("%revert")
 
-    # 3. Mixed literal + non-literal kwargs reorder cleanly so Python signature is always valid
+    # 3. Preserves exact call order (never silently reorders kwargs!)
     bound, spec, _ = rt._bind_arguments(
         (1,),
         {"factor": 2, "data": [10, 20]},
@@ -1147,9 +1147,24 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
         kw_literals=("factor",),
     )
     assert bound == {"x": 1, "factor": 2, "data": [10, 20]}
-    assert spec == "x, data, factor=2"
+    assert spec == "x, factor, data"
 
-    # 3. `# inputs:` sharing a cell with body code preserves lines 2+ on `$!` arity mismatch (and keeps valid Python sig!)
+    # 4. Call-boundary arg & type errors raise clean TypeError with `$!` hint and do NOT auto-unfold!
+    with pytest.raises(TypeError) as ei_arg:
+        ip.run_cell("$scale(xs, x=1)")
+    assert "$scale(xs, factor=2)" in str(ei_arg.value)
+    assert "$!scale(...)" in str(ei_arg.value)
+    assert len(rt._frame_stack) == 0  # did NOT unfold!
+
+    # Explicit `$!scale(xs, x=1)` DOES unfold and adds `x=1` to the inputs!
+    m_add_kw = dh.add_msg("$!scale(xs, x=1)", msg_type="code")
+    dh.current_id = m_add_kw
+    ip.run_cell("$!scale(xs, x=1)")
+    assert "$scale(xs, x=1)" in dh.msgs[-3]["content"]
+    ip.run_cell("%revert")
+
+    # 5. Type annotation check catches wrong type at call boundary without unfolding,
+    #    and `# inputs:` sharing a cell with body code preserves lines 2+ on `$!` arity mismatch!
     nb_p = tmp_path / "notebooks" / "combo.ipynb"
     write_notebook(
         messages_to_notebook(
@@ -1160,6 +1175,14 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
         ),
         nb_p,
     )
+    with pytest.raises(TypeError) as ei_type:
+        ip.run_cell("$combo(xs, factor='two')")
+    assert "argument 'factor' expected float, got str" in str(ei_type.value)
+    assert "$!combo(...)" in str(ei_type.value)
+    assert len(rt._frame_stack) == 0  # did NOT unfold!
+    # Valid `int` passes `float` annotation cleanly
+    assert ip.run_cell("$combo([1, 2], factor=3)") == [3, 6]
+
     m_edit = dh.add_msg("$!combo(xs, 3, 99)", msg_type="code")
     dh.current_id = m_edit
     ip.run_cell("$!combo(xs, 3, 99)")
