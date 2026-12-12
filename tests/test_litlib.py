@@ -477,9 +477,10 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     dh.current_id = last_ret["id"]
     ip.run_cell("%return --delete [x * 10 for x in raw if x > 0]")
 
-    # Builder cells were completely deleted, and focus advanced to `m_after` (not back to `m_edit`!)
+    # Builder cells were completely deleted, and focus advances to `m_after` on Shift+Enter (stays on `m_edit` on Ctrl+Enter!)
     assert len(dh.msgs) == before_count + 2
-    assert f'"{m_after}"' in dh.browser_scripts[-1]
+    assert f'defaultId = "_" + "{m_after}"' in dh.browser_scripts[-1]
+    assert f'stayId = "{m_edit}"' in dh.browser_scripts[-1]
     assert ip.user_ns["res2"] == [40, 50]
     assert ip.run_cell("$clean_pos([2, -3])") == [20]
 

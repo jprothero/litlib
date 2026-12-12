@@ -227,12 +227,35 @@ class DialogHelperBridge:
         edit: bool = True,
         wait_for_mid: str | None = None,
         scroll_top_mid: str | None = None,
+        stay_mid: str | None = None,
     ) -> None:
-        """Select/focus a SolveIt message cell, optionally waiting for `wait_for_mid` and aligning `scroll_top_mid` to the top."""
+        """Select/focus a SolveIt message cell.
+
+        - `wait_for_mid`: wait until this message (e.g. last inserted `%return`) is also in the DOM.
+        - `scroll_top_mid`: align this message (e.g. `$` caller) to the top only if needed.
+        - `stay_mid`: if the user ran `%return` with Ctrl/Cmd+Enter (run-in-place), focus `stay_mid` instead of `mid`.
+        """
         if not hasattr(self._dh, "browser"):
             return
         js = r"""
-        const id = "_" + %s;
+        if (!window.__litlibKeyTrackInstalled) {
+            window.__litlibKeyTrackInstalled = true;
+            window.__litlibLastRunKey = {shift: true, ctrl: false, ts: 0};
+            document.addEventListener("keydown", (e) => {
+                if (e.key === "Enter" && (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey)) {
+                    window.__litlibLastRunKey = {
+                        shift: !!e.shiftKey,
+                        ctrl: !!(e.ctrlKey || e.metaKey),
+                        ts: Date.now(),
+                    };
+                }
+            }, true);
+        }
+        const defaultId = "_" + %s;
+        const stayId = %s ? ("_" + %s) : null;
+        const lastKey = window.__litlibLastRunKey || {};
+        const ranInPlace = !!(stayId && lastKey.ctrl && !lastKey.shift && (Date.now() - (lastKey.ts || 0) < 15000));
+        const id = ranInPlace ? stayId : defaultId;
         const wantEdit = %s;
         const waitId = %s ? ("_" + %s) : null;
         const topId = %s ? ("_" + %s) : null;
@@ -275,6 +298,8 @@ class DialogHelperBridge:
         focusTarget();
         """ % (
             json.dumps(mid),
+            json.dumps(stay_mid),
+            json.dumps(stay_mid),
             "true" if edit else "false",
             json.dumps(wait_for_mid),
             json.dumps(wait_for_mid),
@@ -1122,7 +1147,7 @@ class LitlibRuntime:
                             break
                 except Exception:
                     pass
-                await self.dh.focus_cell(target_mid, edit=False)
+                await self.dh.focus_cell(target_mid, edit=False, stay_mid=frame.caller_msgid)
 
         await self._aschedule_post_run(_cleanup_ui)
         return value
