@@ -182,13 +182,15 @@ def _run_now(coro: Any) -> Any:
 class _LitlibCard:
     """Compact inline HTML banner returned when entering/exiting a Mode A frame."""
 
-    def __init__(self, title: str, detail: str = "", *, tone: str = "indigo") -> None:
+    def __init__(self, title: str, detail: str = "", *, tone: str = "indigo", traceback_text: str = "") -> None:
         self.title = title
         self.detail = detail
         self.tone = tone
+        self.traceback_text = traceback_text
 
     def __repr__(self) -> str:
-        return f"{self.title}" + (f" — {self.detail}" if self.detail else "")
+        base = f"{self.title}" + (f" — {self.detail}" if self.detail else "")
+        return f"{base}\n{self.traceback_text}" if self.traceback_text else base
 
     def _repr_html_(self) -> str:
         colors = {
@@ -199,10 +201,17 @@ class _LitlibCard:
         }
         bdr, bg, fg = colors.get(self.tone, colors["indigo"])
         det = f'<div style="margin-top:3px;font-size:12px;opacity:0.9;">{html.escape(self.detail)}</div>' if self.detail else ""
+        tb_html = (
+            f'<pre style="margin:6px 0 0;padding:6px 8px;font-size:11px;line-height:1.35;'
+            'background:rgba(0,0,0,0.04);border-radius:6px;overflow-x:auto;white-space:pre-wrap;">'
+            f"{html.escape(self.traceback_text.rstrip())}</pre>"
+            if self.traceback_text
+            else ""
+        )
         return (
             f'<div style="border:1px solid {bdr};background:{bg};color:{fg};'
             'border-radius:8px;padding:8px 12px;font-family:system-ui,sans-serif;font-size:13px;">'
-            f"<strong>{html.escape(self.title)}</strong>{det}</div>"
+            f"<strong>{html.escape(self.title)}</strong>{det}{tb_html}</div>"
         )
 
 
@@ -803,6 +812,15 @@ class LitlibRuntime:
             return isinstance(val, ann)
         return True
 
+    @staticmethod
+    def _is_valid_type_annotation(ann: Any) -> bool:
+        """Return True if `ann` is a real Python type / typing construct (rejecting typos or non-type values like `123`)."""
+        if ann is None or ann is Any or isinstance(ann, type):
+            return True
+        if typing.get_origin(ann) is not None or str(type(ann)) == "<class 'types.UnionType'>":
+            return True
+        return hasattr(ann, "__origin__") or isinstance(ann, typing.TypeVar)
+
     @classmethod
     def _validate_return_type(
         cls,
@@ -810,8 +828,14 @@ class LitlibRuntime:
         value: Any,
         return_type: str | None,
         namespace: dict[str, Any] | None = None,
+        *,
+        strict: bool = False,
     ) -> None:
-        """Validate a returned value against a resolvable `-> T` annotation; silently skips unresolved type names."""
+        """Validate a returned value against a `-> T` annotation.
+
+        When `strict=True` (inside `%return`), unknown/invalid annotations like `-> flo` raise `TypeError`
+        and keep the frame open; when `strict=False` (compiled call), unresolved local imports fail open.
+        """
         if not return_type or not return_type.strip():
             return
         eval_ns: dict[str, Any] = {"Any": Any}
@@ -819,8 +843,16 @@ class LitlibRuntime:
             eval_ns.update(namespace)
         try:
             resolved = eval(return_type, eval_ns)
-        except Exception:
+        except Exception as exc:
+            if strict:
+                raise TypeError(
+                    f"${call_name}: invalid return type '{return_type}' ({type(exc).__name__}: {exc})"
+                ) from None
             return
+        if strict and not cls._is_valid_type_annotation(resolved):
+            raise TypeError(
+                f"${call_name}: '{return_type}' is not a valid type annotation (got {type(resolved).__name__})"
+            )
         if not cls._matches_annotation(value, resolved):
             raise TypeError(
                 f"${call_name}: return value expected {return_type}, "
@@ -978,8 +1010,6 @@ class LitlibRuntime:
                 **kwargs,
             )
         except _LitlibPendingUnfold as p:
-            if p.tb:
-                print(p.tb)
             err = f"{type(p.exc).__name__}: {p.exc}" if p.exc is not None else None
             card = await self._aenter_inline_frame(
                 call_name=p.call_name,
@@ -1000,7 +1030,10 @@ class LitlibRuntime:
                     f"↳ Unfolded ${p.call_name} for debugging",
                     err or "missing sub-notebook",
                     tone="rose",
+                    traceback_text=p.tb,
                 )
+            elif p.tb:
+                card.traceback_text = p.tb
             if self._pause_exc_registered:
                 try:
                     from IPython.display import display
@@ -1318,7 +1351,7 @@ class LitlibRuntime:
                     break
         if eff_return_type:
             live_ns = self.ip.user_ns if self.ip is not None else None
-            self._validate_return_type(frame.call_name, value, eff_return_type, live_ns)
+            self._validate_return_type(frame.call_name, value, eff_return_type, live_ns, strict=True)
 
         # 1. Save full literate dialog to `notebooks/<call_name>.ipynb` (with inputs signature in metadata) & compile
         if to_save:

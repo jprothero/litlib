@@ -1208,6 +1208,11 @@ def test_return_type_checking_in_frame_and_compiled(tmp_path: Path) -> None:
     dh.current_id = ret_m["id"]
     with pytest.raises(TypeError, match=r"\$checked_fn: return value expected int, got str"):
         ip.run_cell("%return 'oops' -> int")
+    # Typo in type name (`-> flo`) or non-type (`-> 123`) also yells immediately and keeps the frame open!
+    with pytest.raises(TypeError, match=r"invalid return type 'flo'"):
+        ip.run_cell("%return 1.5 -> flo")
+    with pytest.raises(TypeError, match=r"'123' is not a valid type annotation"):
+        ip.run_cell("%return 1.5 -> 123")
     # Frame stayed OPEN, cells were NOT deleted, notebook was NOT saved, and `n` is still bound!
     assert len(rt._frame_stack) == 1
     assert ip.user_ns["n"] == 5
