@@ -258,7 +258,12 @@ class MockDialogHelper:
 def test_transform_calls_edits_search_inputs_return_and_safety() -> None:
     assert (
         transform_source("res = $clean_pos(raw, limit=5)\n")
-        == "res = __litlib__.call('clean_pos', raw, limit=5, _assign='res', _arg_names=('raw',))\n"
+        == "res = __litlib__.call('clean_pos', raw, limit=5, _assign='res', _arg_names=('raw',), _kw_literals=('limit',))\n"
+    )
+    # Variable kwarg (`limit=lim`) must NOT be marked as a literal default!
+    assert (
+        transform_source("res = $clean_pos(raw, limit=lim)\n")
+        == "res = __litlib__.call('clean_pos', raw, limit=lim, _assign='res', _arg_names=('raw',))\n"
     )
     assert (
         transform_source("$!stats.zscore(xs)\n")
@@ -1125,8 +1130,22 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     assert ip.run_cell("$scale([4, 5])") == [8, 10]
     assert ip.run_cell("$scale([4, 5], factor=10)") == [40, 50]
 
-    # 2. Mixed literal + non-literal kwargs reorder cleanly so Python signature is always valid
-    bound, spec, _ = rt._bind_arguments((1,), {"factor": 2, "data": [10, 20]}, existing_inputs=None, arg_names=("x",))
+    # 2. Variable kwarg (`f = 2; $scale_var(xs, factor=f)`) stays required — NEVER freezes a variable's value as a default!
+    ip.run_cell("f = 2")
+    m_var = dh.add_msg("v = $scale_var(xs, factor=f)", msg_type="code")
+    dh.current_id = m_var
+    ip.run_cell("v = $scale_var(xs, factor=f)")
+    assert "$scale_var(xs, factor)" in dh.msgs[-3]["content"]
+    ip.run_cell("%revert")
+
+    # 3. Mixed literal + non-literal kwargs reorder cleanly so Python signature is always valid
+    bound, spec, _ = rt._bind_arguments(
+        (1,),
+        {"factor": 2, "data": [10, 20]},
+        existing_inputs=None,
+        arg_names=("x",),
+        kw_literals=("factor",),
+    )
     assert bound == {"x": 1, "factor": 2, "data": [10, 20]}
     assert spec == "x, data, factor=2"
 

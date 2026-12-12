@@ -153,12 +153,13 @@ class _LitlibPendingUnfold(Exception):
         is_edit: bool = False,
         top: bool = True,
         arg_names: tuple[str, ...] = (),
+        kw_literals: tuple[str, ...] = (),
         tb: str = "",
     ) -> None:
         why = f" after {type(exc).__name__}: {exc}" if exc is not None else ""
         super().__init__(f"${call_name} needs an inline unfold{why}; run it from a top-level cell")
         self.call_name, self.nb_path, self.args, self.kwargs, self.exc = call_name, nb_path, args, kwargs, exc
-        self.is_edit, self.top, self.arg_names, self.tb = is_edit, top, arg_names, tb
+        self.is_edit, self.top, self.arg_names, self.kw_literals, self.tb = is_edit, top, arg_names, kw_literals, tb
 
 
 def _run_now(coro: Any) -> Any:
@@ -661,8 +662,10 @@ class LitlibRuntime:
         *,
         existing_inputs: ParsedInputs | None,
         arg_names: tuple[str, ...],
+        kw_literals: tuple[str, ...] = (),
     ) -> tuple[dict[str, Any], str, bool]:
         """Bind call arguments into `(inputs_dict, inputs_spec_str, sig_changed)` for Mode A unfolding."""
+        kw_literal_set = set(kw_literals)
         if existing_inputs is not None and existing_inputs.params:
             # Build a real Python signature so positional/keyword/default binding matches Python exactly
             sig_params: list[inspect.Parameter] = []
@@ -709,7 +712,8 @@ class LitlibRuntime:
                         ep = existing_by_name[k]
                         param_items.append((k, ep.annotation, ep.default_expr))
                     elif k in kwargs:
-                        param_items.append((k, None, self._infer_literal_default(kwargs[k])))
+                        dflt = self._infer_literal_default(kwargs[k]) if k in kw_literal_set else None
+                        param_items.append((k, None, dflt))
                     else:
                         param_items.append((k, None, None))
                 return out, self._format_valid_signature(param_items), True
@@ -731,7 +735,7 @@ class LitlibRuntime:
         kw_defaulted: list[tuple[str, str | None, str | None]] = []
         for k, v in kwargs.items():
             bound_map[k] = v
-            dflt = self._infer_literal_default(v)
+            dflt = self._infer_literal_default(v) if k in kw_literal_set else None
             if dflt is not None:
                 kw_defaulted.append((k, None, dflt))
             else:
@@ -780,6 +784,7 @@ class LitlibRuntime:
         _edit: bool = False,
         _assign: str | None = None,
         _arg_names: tuple[str, ...] = (),
+        _kw_literals: tuple[str, ...] = (),
         **kwargs: Any,
     ) -> Any:
         """Execute `$name(...)` via its compiled module; raise `_LitlibPendingUnfold` when Mode A must unfold.
@@ -796,7 +801,14 @@ class LitlibRuntime:
         # 1. Explicit edit (`$!name(...)`) or missing notebook -> Mode A inline unfold
         if _edit or not nb_path.is_file():
             raise _LitlibPendingUnfold(
-                call_name, nb_path, args, kwargs, is_edit=nb_path.is_file(), top=self._call_depth == 0, arg_names=_arg_names
+                call_name,
+                nb_path,
+                args,
+                kwargs,
+                is_edit=nb_path.is_file(),
+                top=self._call_depth == 0,
+                arg_names=_arg_names,
+                kw_literals=_kw_literals,
             )
 
         # 2. Existing notebook -> compile & execute cleanly (never caching errors!)
@@ -817,6 +829,7 @@ class LitlibRuntime:
                 is_edit=True,
                 top=self._call_depth == 1,
                 arg_names=_arg_names,
+                kw_literals=_kw_literals,
                 tb=traceback.format_exc(),
             ) from exc
         finally:
@@ -829,6 +842,7 @@ class LitlibRuntime:
         _edit: bool = False,
         _assign: str | None = None,
         _arg_names: tuple[str, ...] = (),
+        _kw_literals: tuple[str, ...] = (),
         **kwargs: Any,
     ) -> Any:
         """Top-level `$name(...)`: run `call()`, unfolding Mode A inline on the kernel's own loop when it must."""
@@ -843,7 +857,15 @@ class LitlibRuntime:
             if curr_mid and (curr_mid, resolved_name) in self._replay_return_values:
                 return self._replay_return_values.pop((curr_mid, resolved_name))
         try:
-            return self.call(name, *args, _edit=_edit, _assign=_assign, _arg_names=_arg_names, **kwargs)
+            return self.call(
+                name,
+                *args,
+                _edit=_edit,
+                _assign=_assign,
+                _arg_names=_arg_names,
+                _kw_literals=_kw_literals,
+                **kwargs,
+            )
         except _LitlibPendingUnfold as p:
             if p.tb:
                 print(p.tb)
@@ -855,6 +877,7 @@ class LitlibRuntime:
                 kwargs=p.kwargs,
                 assign_target=_assign if p.top else None,
                 arg_names=p.arg_names,
+                kw_literals=p.kw_literals,
                 is_edit=p.is_edit,
                 error_summary=err,
                 force_replay=not p.top,
@@ -920,6 +943,7 @@ class LitlibRuntime:
         kwargs: dict[str, Any],
         assign_target: str | None,
         arg_names: tuple[str, ...],
+        kw_literals: tuple[str, ...] = (),
         is_edit: bool,
         error_summary: str | None = None,
         force_replay: bool = False,
@@ -929,7 +953,7 @@ class LitlibRuntime:
         existing_nb = read_notebook(nb_path) if is_edit and nb_path.is_file() else None
         existing_inputs, _ = extract_notebook_signature(existing_nb) if existing_nb is not None else (None, None)
         inputs_bound, inputs_spec, sig_changed = self._bind_arguments(
-            args, kwargs, existing_inputs=existing_inputs, arg_names=arg_names
+            args, kwargs, existing_inputs=existing_inputs, arg_names=arg_names, kw_literals=kw_literals
         )
 
         caller_msgid = await self.dh.current_msgid()

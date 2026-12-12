@@ -239,9 +239,25 @@ def parse_return_line(line: str) -> ParsedReturn | None:
     return ParsedReturn(expr=rest or "None", return_type=ret_type, on_return=on_ret)
 
 
-def _extract_positional_arg_names(args_src: str) -> tuple[str, ...]:
-    """Infer clean parameter names from positional call arguments (e.g. `raw, 2` -> `('raw', '')`)."""
+def _is_scalar_literal_ast(node: ast.AST) -> bool:
+    """Return True iff `node` is a syntactic scalar literal (not a variable, attribute, or expression)."""
+    if isinstance(node, ast.Constant):
+        return node.value is None or isinstance(node.value, (bool, int, float, str))
+    if (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, (ast.UAdd, ast.USub))
+        and isinstance(node.operand, ast.Constant)
+        and isinstance(node.operand.value, (int, float))
+        and not isinstance(node.operand.value, bool)
+    ):
+        return True
+    return False
+
+
+def _extract_call_arg_meta(args_src: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return `(positional_arg_names, literal_kwarg_names)` parsed directly from the call-site AST."""
     names: list[str] = []
+    kw_literals: list[str] = []
     for part in _split_top_level_commas(args_src):
         if part.startswith("*"):
             continue
@@ -250,6 +266,9 @@ def _extract_positional_arg_names(args_src: str) -> tuple[str, ...]:
             call_ast = ast.parse(f"_f({part})").body[0]
             assert isinstance(call_ast, ast.Expr) and isinstance(call_ast.value, ast.Call)
             if call_ast.value.keywords:
+                kw = call_ast.value.keywords[0]
+                if kw.arg and _is_scalar_literal_ast(kw.value):
+                    kw_literals.append(kw.arg)
                 continue
             if call_ast.value.args:
                 arg0 = call_ast.value.args[0]
@@ -261,7 +280,7 @@ def _extract_positional_arg_names(args_src: str) -> tuple[str, ...]:
                     names.append("")
         except SyntaxError:
             names.append("")
-    return tuple(names)
+    return tuple(names), tuple(kw_literals)
 
 
 def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_edit: bool = False) -> str:
@@ -329,7 +348,7 @@ def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_
             if close_idx != -1:
                 inner_raw = code[ws + 1 : close_idx]
                 inner_rewritten = _rewrite_dollar_exprs(inner_raw, strip_edit=strip_edit).strip()
-                arg_names = _extract_positional_arg_names(inner_raw)
+                arg_names, kw_literals = _extract_call_arg_meta(inner_raw)
                 extras: list[str] = []
                 if is_edit and not strip_edit:
                     extras.append("_edit=True")
@@ -338,6 +357,8 @@ def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_
                     used_assign = True
                 if arg_names and any(arg_names):
                     extras.append(f"_arg_names={arg_names!r}")
+                if kw_literals:
+                    extras.append(f"_kw_literals={kw_literals!r}")
                 call_parts = [repr(name)]
                 if inner_rewritten:
                     call_parts.append(inner_rewritten)
