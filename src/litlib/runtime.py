@@ -107,9 +107,10 @@ def _is_direct_return_call(caller_source: str | None) -> bool:
 
 
 def _needs_caller_replay(caller_source: str | None) -> bool:
-    """Return True if the caller cell has multiple statements, multiple `$` calls, or nested `$` calls.
+    """Return True if the caller cell has work remaining after the first `$` call (multi-`$`, trailing code, or nested `$`).
 
-    Simple single-call cells (`$foo(x)` or `res = $foo(x)`) bind `res` directly on `%return` and don't need replay.
+    Cells whose only `$` call is the final statement (e.g. `xs = [1, 2, 3]\\nscaled = $scale(xs, factor=2)`)
+    already executed their setup lines before unfolding, so `%return` binds `scaled` directly without replaying!
     """
     if not caller_source or not caller_source.strip():
         return False
@@ -118,9 +119,14 @@ def _needs_caller_replay(caller_source: str | None) -> bool:
         tree = ast.parse(rewritten)
     except SyntaxError:
         return True
-    if len(tree.body) != 1:
-        return True
-    stmt = tree.body[0]
+    if not tree.body:
+        return False
+    # Any `$` call in earlier statements means multiple `$` calls -> replay needed
+    for earlier in tree.body[:-1]:
+        for sub in ast.walk(earlier):
+            if _is_litlib_call_node(sub):
+                return True
+    stmt = tree.body[-1]
     call_expr: ast.AST | None = None
     if isinstance(stmt, ast.Expr):
         call_expr = stmt.value
@@ -204,6 +210,7 @@ class DialogHelperBridge:
     """Thin adapter around SolveIt's `dialoghelper.core` (easily mocked in unit tests)."""
 
     def __init__(self, module: Any | None = None) -> None:
+        self._msgid_override: str | None = None
         if module is not None:
             self._dh = module
         else:
@@ -371,6 +378,8 @@ class DialogHelperBridge:
         raise RuntimeError("dialoghelper is async here: use the awaited top-level form instead of a sync call")
 
     async def current_msgid(self) -> str | None:
+        if self._msgid_override:
+            return self._msgid_override
         if self._dh is None:
             return None
         try:
@@ -1348,19 +1357,9 @@ class LitlibRuntime:
                 for mid in all_frame_ids[1:]:
                     await self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
 
-            if (frame.direct_parent_return or frame.replay_caller) and frame.caller_msgid:
-                # Preserve `$!child` verbatim in literate notebooks (compiled `$parent()` ignores `!`,
-                # while `$!parent()` keeps `$!child` so edit mode propagates cleanly!).
-                if frame.direct_parent_return and self._frame_stack:
-                    # Directly complete the parent frame's `%return $child()` right inside this post-run loop
-                    # (zero `run_cells` round-trip, works to arbitrary nesting depth!).
-                    await self.aemit(value, _return_msgid=frame.caller_msgid)
-                else:
-                    self._replay_return_values[(frame.caller_msgid, frame.call_name)] = value
-                    await self.dh.run_cells(frame.caller_msgid)
-            elif frame.caller_msgid:
-                # Advance focus to the cell right after the completed `$` call (Shift+Enter flow),
-                # falling back to `caller_msgid` only if it is the last cell in the dialog.
+            async def _focus_after_caller() -> None:
+                if not frame.caller_msgid:
+                    return
                 anchor_id = frame.caller_msgid if eff_action == "delete" else (boundary_id or frame.caller_msgid)
                 target_mid = frame.caller_msgid
                 try:
@@ -1373,6 +1372,42 @@ class LitlibRuntime:
                 except Exception:
                     pass
                 await self.dh.focus_cell(target_mid, edit=False, stay_mid=frame.caller_msgid, frame_id=frame.frame_id)
+
+            if (frame.direct_parent_return or frame.replay_caller) and frame.caller_msgid:
+                # Preserve `$!child` verbatim in literate notebooks (compiled `$parent()` ignores `!`,
+                # while `$!parent()` keeps `$!child` so edit mode propagates cleanly!).
+                if frame.direct_parent_return and self._frame_stack:
+                    # Directly complete the parent frame's `%return $child()` right inside this post-run loop
+                    # (zero `run_cells` round-trip, works to arbitrary nesting depth!).
+                    await self.aemit(value, _return_msgid=frame.caller_msgid)
+                else:
+                    self._replay_return_values[(frame.caller_msgid, frame.call_name)] = value
+                    if self.ip is not None and hasattr(self.ip, "run_cell_async"):
+                        # Replay directly on our live IPython shell so `ipython_input_transformer` ALWAYS runs
+                        # (SolveIt's `dialoghelper.core.run_cells` bypasses `input_transformers_cleanup`!).
+                        caller_src = ""
+                        try:
+                            cmsg = await self.dh._acall("read_msg", n=0, relative=True, id=frame.caller_msgid)
+                            if isinstance(cmsg, dict):
+                                caller_src = str(cmsg.get("content") or "")
+                        except Exception:
+                            pass
+                        if caller_src.strip():
+                            stack_before = len(self._frame_stack)
+                            prev_override = self.dh._msgid_override
+                            self.dh._msgid_override = frame.caller_msgid
+                            try:
+                                await self.ip.run_cell_async(caller_src)
+                            finally:
+                                self.dh._msgid_override = prev_override
+                            if len(self._frame_stack) == stack_before:
+                                await _focus_after_caller()
+                            return
+                    await self.dh.run_cells(frame.caller_msgid)
+            elif frame.caller_msgid:
+                # Advance focus to the cell right after the completed `$` call (Shift+Enter flow),
+                # falling back to `caller_msgid` only if it is the last cell in the dialog.
+                await _focus_after_caller()
 
         await self._aschedule_post_run(_cleanup_ui)
         return value

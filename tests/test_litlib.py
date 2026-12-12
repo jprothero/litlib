@@ -1233,6 +1233,91 @@ def test_return_type_checking_in_frame_and_compiled(tmp_path: Path) -> None:
     unload_ipython_extension(ip)
 
 
+def test_multiline_setup_no_replay_and_async_multi_dollar_replay(tmp_path: Path) -> None:
+    """Setup lines before a single trailing `$` call need no replay; multi-`$` cells replay via `ip.run_cell_async`."""
+    import ast
+    import asyncio
+    import inspect
+
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+
+    # 1. Setup line + single trailing `$` / `$!` call must NOT trigger `replay_caller` or `dh.run_cells`!
+    src = "xs = [1, 2, 3]\nscaled = $qa.scale(xs, factor=2)"
+    m_call = dh.add_msg(src, msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell(src)
+    assert len(rt._frame_stack) == 1
+    assert rt._frame_stack[0].replay_caller is False
+    ret_m = dh.msgs[-1]
+    dh.update_msg(ret_m["id"], content="%return [x * factor for x in xs]")
+    dh.current_id = ret_m["id"]
+    ip.run_cell("%return [x * factor for x in xs]")
+    assert ip.user_ns["scaled"] == [2, 4, 6]
+    assert dh.run_cells_calls == []
+
+    # Same for `$!qa.scale(xs, factor=2)` with setup line above!
+    src_edit = "xs = [1, 2, 3]\nscaled = $!qa.scale(xs, factor=2)"
+    m_edit = dh.add_msg(src_edit, msg_type="code")
+    dh.current_id = m_edit
+    ip.run_cell(src_edit)
+    assert len(rt._frame_stack) == 1
+    assert rt._frame_stack[0].replay_caller is False
+    ret_m2 = dh.msgs[-1]
+    dh.current_id = ret_m2["id"]
+    ip.run_cell("%return [x * factor for x in xs]")
+    assert ip.user_ns["scaled"] == [2, 4, 6]
+    assert dh.run_cells_calls == []
+
+    # 2. Genuine multi-`$` cell on an async IPython shell (`run_cell_async`) replays via `ip.run_cell_async`
+    #    (never calling `dh.run_cells`, which in SolveIt bypasses `input_transformers_cleanup`!).
+    async def run_cell_async(raw_source: str) -> Any:
+        code = raw_source
+        for tf in ip.input_transformers_cleanup + ip.input_transformers_post:
+            code = "".join(tf(code.splitlines(keepends=True)))
+        tree = ast.parse(code, mode="exec")
+        try:
+            res = eval(compile(tree, "<cell>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT), ip.user_ns, ip.user_ns)
+            if inspect.iscoroutine(res):
+                await res
+        except BaseException as exc:
+            handler = ip._custom_exc.get(type(exc))
+            if handler is not None:
+                handler(ip, type(exc), exc, exc.__traceback__)
+            else:
+                raise
+        await rt.aflush_post_run()
+
+    ip.run_cell_async = run_cell_async  # type: ignore[attr-defined]
+
+    async def _run_multi() -> None:
+        multi = "n = 5\ns1 = $qa.double(n)\ns2 = $qa.add_ten(s1)"
+        m_multi = dh.add_msg(multi, msg_type="code")
+        dh.current_id = m_multi
+        await run_cell_async(multi)
+        assert len(rt._frame_stack) == 1 and rt._frame_stack[0].call_name == "qa.double"
+
+        ret1 = dh.msgs[-1]
+        dh.update_msg(ret1["id"], content="%return n * 2")
+        dh.current_id = ret1["id"]
+        await run_cell_async("%return n * 2")
+
+        # Automatically replayed via `ip.run_cell_async` -> `$qa.add_ten` unfolded right away, zero `dh.run_cells`!
+        assert dh.run_cells_calls == []
+        assert len(rt._frame_stack) == 1 and rt._frame_stack[0].call_name == "qa.add_ten"
+        assert ip.user_ns["s1"] == 10
+
+        ret2 = dh.msgs[-1]
+        dh.update_msg(ret2["id"], content="%return s1 + 10")
+        dh.current_id = ret2["id"]
+        await run_cell_async("%return s1 + 10")
+        assert len(rt._frame_stack) == 0
+        assert ip.user_ns["s1"] == 10 and ip.user_ns["s2"] == 20
+        assert dh.run_cells_calls == []
+
+    asyncio.run(_run_multi())
+    unload_ipython_extension(ip)
+
+
 
 
 
