@@ -523,3 +523,53 @@ def test_cli_init_craft_notebook_and_flags(tmp_path: Path, capsys: pytest.Captur
     assert "%autoreload 2" not in craft_min
     assert "enable_cachy()" not in craft_min
     assert "%load_ext litlib_solveit" in craft_min
+
+
+def test_async_dialoghelper_bridge_unwraps_via_run_sync(tmp_path: Path) -> None:
+    """Verify `DialogHelperBridge` transparently runs `async def` `dialoghelper.core` APIs via `run_sync`."""
+    import asyncio
+
+    inner = MockDialogHelper()
+
+    class AsyncMockDialogHelper:
+        @staticmethod
+        def run_sync(coro: Any) -> Any:
+            return asyncio.run(coro)
+
+        async def read_msg(self, *a: Any, **kw: Any) -> Any:
+            return inner.read_msg(*a, **kw)
+
+        async def find_msgs(self, *a: Any, **kw: Any) -> Any:
+            return inner.find_msgs(*a, **kw)
+
+        async def add_msg(self, *a: Any, **kw: Any) -> Any:
+            return inner.add_msg(*a, **kw)
+
+        async def update_msg(self, *a: Any, **kw: Any) -> Any:
+            return inner.update_msg(*a, **kw)
+
+        async def del_msgs(self, *a: Any, **kw: Any) -> Any:
+            return inner.del_msgs(*a, **kw)
+
+        async def dialog_link(self, rel_path: str) -> str:
+            return f'<a href="/d/{rel_path}">Open</a>'
+
+    ip = MockIPython()
+    rt = load_ipython_extension(ip)
+    rt.root_dir = tmp_path.resolve()
+    rt.index = NotebookIndex(tmp_path)
+    rt.dh._dh = AsyncMockDialogHelper()
+
+    m_call = inner.add_msg("y = $double(21)", msg_type="code")
+    inner.current_id = m_call
+    ip.run_cell("y = $double(21)")
+    assert ip.user_ns["arg0"] == 21
+    assert len(inner.msgs) == 5
+
+    ret_m = inner.msgs[-1]
+    inner.update_msg(ret_m["id"], content="%return arg0 * 2")
+    inner.current_id = ret_m["id"]
+    assert ip.run_cell("%return arg0 * 2") == 42
+    assert ip.user_ns["y"] == 42
+    assert '<a href="/d/notebooks/double.ipynb">Open</a>' in rt.search("double")._repr_html_()
+

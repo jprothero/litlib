@@ -186,10 +186,13 @@ class SearchResults:
                 try:
                     href = self._link_fn(h.rel_path)
                     if href:
-                        open_link = (
-                            f' <a href="{html.escape(href)}" target="_blank" '
-                            'style="font-size:11.5px;color:#4f46e5;text-decoration:none;margin-left:6px;">Open ↗</a>'
-                        )
+                        if href.lstrip().startswith("<"):
+                            open_link = f" {href}"
+                        else:
+                            open_link = (
+                                f' <a href="{html.escape(href)}" target="_blank" '
+                                'style="font-size:11.5px;color:#4f46e5;text-decoration:none;margin-left:6px;">Open ↗</a>'
+                            )
                 except Exception:
                     pass
             lead_html = (

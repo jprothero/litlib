@@ -107,13 +107,22 @@ class DialogHelperBridge:
     def available(self) -> bool:
         return self._dh is not None
 
+    def _unwrap(self, res: Any) -> Any:
+        """Resolve `async def` `dialoghelper.core` coroutines via `dhc.run_sync` (no-op for sync mocks)."""
+        if not inspect.isawaitable(res):
+            return res
+        if self._dh is not None and hasattr(self._dh, "run_sync"):
+            return self._dh.run_sync(res)
+        import asyncio
+
+        return asyncio.run(res)
+
     def current_msgid(self) -> str | None:
         if self._dh is None:
             return None
         try:
-            # In SolveIt `read_msg(0, relative=True)` targets the currently executing message;
-            # fall back to `n=-1` if a future version indexes relative to cursor.
-            msg = self._dh.read_msg(0, relative=True)
+            # Verified in SolveIt: `read_msg(0, relative=True)` returns the currently executing message
+            msg = self._unwrap(self._dh.read_msg(0, relative=True))
             if isinstance(msg, dict) and msg.get("id"):
                 return str(msg["id"])
         except Exception:
@@ -129,7 +138,7 @@ class DialogHelperBridge:
     def find_msgs(self) -> list[dict[str, Any]]:
         if self._dh is None:
             return []
-        res = self._dh.find_msgs(include_output=True, include_meta=True, include_skipped=True)
+        res = self._unwrap(self._dh.find_msgs(include_output=True, include_meta=True, include_skipped=True))
         return list(res or [])
 
     def add_msg(
@@ -150,42 +159,44 @@ class DialogHelperBridge:
     ) -> str:
         if self._dh is None:
             raise RuntimeError("dialoghelper is not available in this environment")
-        mid = self._dh.add_msg(
-            content,
-            msg_type=msg_type,
-            msgid=msgid,
-            position=position,
-            output=output,
-            exported=exported,
-            skipped=skipped,
-            i_collapsed=i_collapsed,
-            o_collapsed=o_collapsed,
-            heading_collapsed=heading_collapsed,
-            pinned=pinned,
+        mid = self._unwrap(
+            self._dh.add_msg(
+                content,
+                msg_type=msg_type,
+                msgid=msgid,
+                position=position,
+                output=output,
+                exported=exported,
+                skipped=skipped,
+                i_collapsed=i_collapsed,
+                o_collapsed=o_collapsed,
+                heading_collapsed=heading_collapsed,
+                pinned=pinned,
+            )
         )
         if meta:
-            self.update_msg(mid, mergemeta=meta)
+            self.update_msg(str(mid), mergemeta=meta)
         return str(mid)
 
     def update_msg(self, mid: str, **kwargs: Any) -> Any:
         if self._dh is None:
             return None
-        return self._dh.update_msg(id=mid, **kwargs)
+        return self._unwrap(self._dh.update_msg(id=mid, **kwargs))
 
     def del_msgs(self, mids: list[str]) -> Any:
         if self._dh is None or not mids:
             return None
-        # `dialoghelper.core.del_msgs` accepts a list/comma-separated ids depending on version
+        # `dialoghelper.core.del_msgs` accepts a list or comma-separated ids depending on version
         try:
-            return self._dh.del_msgs(mids)
+            return self._unwrap(self._dh.del_msgs(mids))
         except TypeError:
-            return self._dh.del_msgs(ids=",".join(mids))
+            return self._unwrap(self._dh.del_msgs(ids=",".join(mids)))
 
     def dialog_link(self, rel_path: str) -> str | None:
         if self._dh is None or not hasattr(self._dh, "dialog_link"):
             return None
         try:
-            res = self._dh.dialog_link(rel_path)
+            res = self._unwrap(self._dh.dialog_link(rel_path))
             return str(res) if res else None
         except Exception:
             return None
