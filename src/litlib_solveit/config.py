@@ -21,7 +21,7 @@ class LitlibConfig:
 
     notebooks_dir: str = "notebooks"
     inputs_style: InputsStyle = "comment"
-    on_return: OnReturnAction = "collapse"
+    on_return: OnReturnAction = "delete"
     focus_mode: FocusMode = "off"
     autoreload: bool = True
     pycachy: bool = True
@@ -42,7 +42,7 @@ class LitlibConfig:
             "# litlib_solveit workspace configuration\n"
             f'notebooks_dir = "{self.notebooks_dir}"\n'
             f'inputs_style = "{self.inputs_style}"  # "comment" (# inputs: x, y) or "magic" (%inputs x, y)\n'
-            f'on_return = "{self.on_return}"        # "collapse" (fold + skip in parent) or "delete"\n'
+            f'on_return = "{self.on_return}"        # "delete" (clean parent) or "collapse" (fold + skip in parent)\n'
             f'focus_mode = "{self.focus_mode}"           # "off" (SolveIt default), "skip", or "collapse"\n'
             f"autoreload = {'true' if self.autoreload else 'false'}\n"
             f"pycachy = {'true' if self.pycachy else 'false'}\n"

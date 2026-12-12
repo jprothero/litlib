@@ -32,6 +32,7 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
 
     rt = LitlibRuntime(ip=ip)
     rt.register_post_run_hook()
+    rt.register_pause_handler()
 
     def litlib_search(query: str, prefix: str = "", top_k: int = 6) -> str:
         """Search reusable sub-notebooks under `notebooks/` by intent, name, or folder prefix."""

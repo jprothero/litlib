@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import html
 import inspect
@@ -26,7 +27,7 @@ from litlib_solveit.resolver import (
     resolve_notebook_path,
     write_notebook,
 )
-from litlib_solveit.transform import ParsedInputs, parse_inputs_spec
+from litlib_solveit.transform import ParsedInputs, parse_inputs_cell, parse_inputs_spec, transform_source
 
 _IPYTHON_HISTORY_RE = re.compile(r"^(_i?\d*|__|___|In|Out)$")
 
@@ -52,6 +53,56 @@ def _is_ipython_internal_key(key: str) -> bool:
         "litlib_search",
         "litlib_read",
     }
+
+
+class _LitlibPause(Exception):
+    """Silent cell-halt signal handled via `ip.set_custom_exc` so remaining lines in a multi-`$` cell don't run while unfolding."""
+
+
+def _is_litlib_call_node(node: ast.AST) -> bool:
+    if isinstance(node, ast.Await):
+        node = node.value
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "__litlib__"
+        and node.func.attr in ("call", "acall")
+    )
+
+
+def _needs_caller_replay(caller_source: str | None) -> bool:
+    """Return True if the caller cell has multiple statements, multiple `$` calls, or nested `$` calls.
+
+    Simple single-call cells (`$foo(x)` or `res = $foo(x)`) bind `res` directly on `%return` and don't need replay.
+    """
+    if not caller_source or not caller_source.strip():
+        return False
+    try:
+        rewritten = transform_source(caller_source)
+        tree = ast.parse(rewritten)
+    except SyntaxError:
+        return True
+    if len(tree.body) != 1:
+        return True
+    stmt = tree.body[0]
+    call_expr: ast.AST | None = None
+    if isinstance(stmt, ast.Expr):
+        call_expr = stmt.value
+    elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+        call_expr = stmt.value
+    else:
+        return True
+    if not _is_litlib_call_node(call_expr):
+        return True
+    # Any second `$` call inside arguments (e.g. `$step2($step1(x))`) requires replay!
+    inner = call_expr.value if isinstance(call_expr, ast.Await) else call_expr
+    assert isinstance(inner, ast.Call)
+    for child in (*inner.args, *(kw.value for kw in inner.keywords)):
+        for sub in ast.walk(child):
+            if _is_litlib_call_node(sub):
+                return True
+    return False
 
 
 class _LitlibPendingUnfold(Exception):
@@ -136,26 +187,59 @@ class DialogHelperBridge:
         res = getattr(self._dh, fn_name)(*args, **kwargs)
         return await res if inspect.isawaitable(res) else res
 
-    async def focus_header(self, mid: str) -> None:
+    async def focus_cell(self, mid: str, *, edit: bool = True) -> None:
+        """Select and focus a SolveIt message cell (landing inside its code editor when `edit=True`)."""
         if not hasattr(self._dh, "browser"):
             return
         js = r"""
         const id = "_" + %s;
-        let retries = 30;
-        function focusHeader() {
+        const wantEdit = %s;
+        let retries = 35;
+        function focusTarget() {
             if (!document.hasFocus()) return;
             const el = document.getElementById(id);
             if (!el) {
-                if (retries-- > 0) requestAnimationFrame(focusHeader);
+                if (retries-- > 0) requestAnimationFrame(focusTarget);
+                return;
+            }
+            el.scrollIntoView({block: "center", behavior: "smooth"});
+            if (wantEdit) {
+                const ed = el.querySelector('.cm-content, textarea, [contenteditable="true"]');
+                if (ed) {
+                    ed.focus({preventScroll: true});
+                    return;
+                }
+                const clickable = el.querySelector('.msg-content, .code-input, pre, code') || el;
+                clickable.click();
+                setTimeout(() => {
+                    const ed2 = el.querySelector('.cm-content, textarea, [contenteditable="true"]');
+                    if (ed2) ed2.focus({preventScroll: true});
+                }, 40);
                 return;
             }
             if (!el.hasAttribute("tabindex")) el.tabIndex = -1;
+            el.click();
             el.focus({preventScroll: true});
-            el.scrollIntoView({block: "center", behavior: "smooth"});
         }
-        requestAnimationFrame(focusHeader);
-        """ % json.dumps(mid)
+        // Delay slightly so SolveIt's Shift+Enter advance finishes before we claim focus
+        setTimeout(() => requestAnimationFrame(focusTarget), 80);
+        """ % (json.dumps(mid), "true" if edit else "false")
         await self._acall("browser", js, wait=False)
+
+    async def focus_header(self, mid: str) -> None:
+        await self.focus_cell(mid, edit=False)
+
+    async def run_cells(self, mid: str) -> Any:
+        """Re-execute a dialog message by id (used to auto-resume multi-`$` caller cells on `%return`)."""
+        if self._dh is None or not mid or not hasattr(self._dh, "run_cells"):
+            return None
+        try:
+            return await self._acall("run_cells", [mid])
+        except TypeError:
+            try:
+                return await self._acall("run_cells", ids=mid)
+            except TypeError:
+                return await self._acall("run_cells", mid)
 
     def _unwrap(self, res: Any) -> Any:
         """Resolve an `async def` result from sync code via `dhc.run_sync`; refuse while this thread's loop runs (it would deadlock)."""
@@ -278,6 +362,7 @@ class ActiveFrame:
     saved_ns: dict[str, Any] = field(default_factory=dict)
     hidden_above: list[dict[str, Any]] = field(default_factory=list)  # [{id, skipped, i_collapsed, o_collapsed}]
     inputs_bound: dict[str, Any] = field(default_factory=dict)
+    replay_caller: bool = False
 
     def to_checkpoint(self) -> dict[str, Any]:
         return {
@@ -289,6 +374,7 @@ class ActiveFrame:
             "assign_target": self.assign_target,
             "inserted_msgids": list(self.inserted_msgids),
             "hidden_above": list(self.hidden_above),
+            "replay_caller": self.replay_caller,
         }
 
 
@@ -313,9 +399,19 @@ class LitlibRuntime:
         self._call_depth: int = 0
         self._pending_post_run: list[Any] = []
         self._post_run_registered: bool = False
+        self._pause_exc_registered: bool = False
         self._post_task: Any = None
         if self.ip is not None:
             self.snapshot_baseline_ns()
+
+    def register_pause_handler(self) -> None:
+        """Install a silent IPython exception handler for `_LitlibPause` (stops multi-`$` cells with zero traceback)."""
+        if self.ip is None or self._pause_exc_registered:
+            return
+        set_exc = getattr(self.ip, "set_custom_exc", None)
+        if callable(set_exc):
+            set_exc((_LitlibPause,), lambda shell, etype, evalue, tb, tb_offset=None: None)
+            self._pause_exc_registered = True
 
     def snapshot_baseline_ns(self) -> None:
         """Record all pre-existing SolveIt + IPython namespace keys so Mode A frames preserve them."""
@@ -563,10 +659,23 @@ class LitlibRuntime:
                 focus_override=_focus,
                 is_edit=p.is_edit,
                 error_summary=err,
+                force_replay=not p.top,
             )
-            if p.top:
-                return card
-            return _LitlibCard(f"↳ Unfolded ${p.call_name} for debugging", err or "missing sub-notebook", tone="rose")
+            if not p.top:
+                card = _LitlibCard(
+                    f"↳ Unfolded ${p.call_name} for debugging",
+                    err or "missing sub-notebook",
+                    tone="rose",
+                )
+            if self._pause_exc_registered:
+                try:
+                    from IPython.display import display
+
+                    display(card)
+                except Exception:
+                    pass
+                raise _LitlibPause()
+            return card
 
     # ------------------------------------------------------------------
     # Mode A: Strict Scope Push + Inline Unfold
@@ -654,6 +763,7 @@ class LitlibRuntime:
         focus_override: str | None,
         is_edit: bool,
         error_summary: str | None = None,
+        force_replay: bool = False,
     ) -> _LitlibCard:
         existing_nb = read_notebook(nb_path) if is_edit and nb_path.is_file() else None
         existing_inputs, _ = extract_notebook_signature(existing_nb) if existing_nb is not None else (None, None)
@@ -662,6 +772,18 @@ class LitlibRuntime:
         )
 
         caller_msgid = await self.dh.current_msgid()
+        caller_source: str | None = None
+        if self.dh.available and caller_msgid:
+            try:
+                cmsg = await self.dh._acall("read_msg", id=caller_msgid)
+                if isinstance(cmsg, dict):
+                    caller_source = str(cmsg.get("content") or "")
+            except Exception:
+                pass
+        replay_caller = force_replay or _needs_caller_replay(caller_source)
+        # When caller will be replayed cleanly after `%return`, don't double-bind `_assign` prematurely
+        eff_assign = None if replay_caller else assign_target
+
         fid = uuid.uuid4().hex[:8]
         eff_focus = focus_override or self.config.focus_mode
         hidden_above = await self._aapply_focus_mode(caller_msgid, eff_focus)
@@ -669,6 +791,7 @@ class LitlibRuntime:
 
         inserted: list[str] = []
         header_msgid: str | None = None
+        focus_msgid: str | None = None
         if self.dh.available:
             status_tag = f"error: {error_summary}" if error_summary else ("editing" if is_edit else "new")
             header_text = (
@@ -689,6 +812,8 @@ class LitlibRuntime:
 
             if existing_nb is not None:
                 # Dump the exact literate cells & outputs from `notebooks/<call_name>.ipynb`
+                first_code_mid: str | None = None
+                first_body_mid: str | None = None
                 for cell_msg in notebook_to_messages(existing_nb):
                     mid = await self.dh.add_msg(
                         cell_msg["content"],
@@ -705,24 +830,40 @@ class LitlibRuntime:
                         meta={"litlib_frame": fid, "litlib_role": "body"},
                     )
                     inserted.append(mid)
+                    if cell_msg["msg_type"] == "code":
+                        if first_code_mid is None:
+                            first_code_mid = mid
+                        if first_body_mid is None and parse_inputs_cell(cell_msg["content"]) is None:
+                            first_body_mid = mid
                     anchor = mid
+                focus_msgid = first_body_mid or first_code_mid or header_msgid
             else:
-                # Fresh minimal scaffold: inputs + blank work cell + `%return `
-                scaffold = [
-                    (self._format_inputs_cell(inputs_spec), "inputs"),
-                    ("", "body"),
-                    ("%return ", "return"),
-                ]
-                for content, role in scaffold:
-                    mid = await self.dh.add_msg(
-                        content,
-                        msg_type="code",
-                        msgid=anchor,
-                        position="after",
-                        meta={"litlib_frame": fid, "litlib_role": role},
-                    )
-                    inserted.append(mid)
-                    anchor = mid
+                # Fresh minimal scaffold: insert header -> inputs -> `%return`, then insert blank `body` LAST
+                # right after `inputs` so visual order is [header, inputs, body, %return] AND SolveIt's own
+                # last-added selection lands naturally on `body` instead of `%return`!
+                inputs_mid = await self.dh.add_msg(
+                    self._format_inputs_cell(inputs_spec),
+                    msg_type="code",
+                    msgid=header_msgid,
+                    position="after",
+                    meta={"litlib_frame": fid, "litlib_role": "inputs"},
+                )
+                ret_mid = await self.dh.add_msg(
+                    "%return ",
+                    msg_type="code",
+                    msgid=inputs_mid,
+                    position="after",
+                    meta={"litlib_frame": fid, "litlib_role": "return"},
+                )
+                body_mid = await self.dh.add_msg(
+                    "",
+                    msg_type="code",
+                    msgid=inputs_mid,
+                    position="after",
+                    meta={"litlib_frame": fid, "litlib_role": "body"},
+                )
+                inserted.extend([inputs_mid, body_mid, ret_mid])
+                focus_msgid = body_mid
 
         frame = ActiveFrame(
             frame_id=fid,
@@ -730,19 +871,20 @@ class LitlibRuntime:
             nb_path=nb_path,
             caller_msgid=caller_msgid,
             header_msgid=header_msgid,
-            assign_target=assign_target,
+            assign_target=eff_assign,
             inserted_msgids=inserted,
             saved_ns=saved_ns,
             hidden_above=hidden_above,
             inputs_bound=inputs_bound,
+            replay_caller=replay_caller,
         )
         self._frame_stack.append(frame)
         self._save_checkpoint()
-        if header_msgid:
-            async def _focus_header() -> None:
+        if focus_msgid:
+            async def _focus_body() -> None:
                 if self._frame_stack and self._frame_stack[-1] is frame:
-                    await self.dh.focus_header(header_msgid)
-            await self._aschedule_post_run(_focus_header)
+                    await self.dh.focus_cell(focus_msgid, edit=(focus_msgid != header_msgid))
+            await self._aschedule_post_run(_focus_body)
 
         tone = "rose" if error_summary else "indigo"
         title = (
@@ -823,7 +965,8 @@ class LitlibRuntime:
         await self._arestore_focus_mode(frame.hidden_above)
         self._save_checkpoint()
 
-        # 3. Fold (`collapse`) or remove (`delete`) builder cells cleanly AFTER `%return` finishes
+        # 3. Fold (`collapse`) or remove (`delete`) builder cells cleanly AFTER `%return` finishes,
+        #    then auto-resume multi-`$` caller cells (or keep focus anchored cleanly on caller).
         async def _cleanup_ui() -> None:
             if not self.dh.available or not all_frame_ids:
                 return
@@ -833,6 +976,7 @@ class LitlibRuntime:
                 header_id = all_frame_ids[0]
                 await self.dh.add_msg(
                     f"#### ↳ Call `${frame.call_name}`", msg_type="note", msgid=all_frame_ids[-1], position="after",
+                    skipped=1,
                     meta={"litlib_role": "boundary", "litlib_frame": frame.frame_id},
                 )
                 await self.dh.update_msg(
@@ -843,6 +987,11 @@ class LitlibRuntime:
                 )
                 for mid in all_frame_ids[1:]:
                     await self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
+
+            if frame.replay_caller and frame.caller_msgid:
+                await self.dh.run_cells(frame.caller_msgid)
+            elif eff_action == "delete" and frame.caller_msgid:
+                await self.dh.focus_cell(frame.caller_msgid, edit=False)
 
         await self._aschedule_post_run(_cleanup_ui)
         return value

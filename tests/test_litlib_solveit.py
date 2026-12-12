@@ -56,6 +56,7 @@ class MockIPython:
         self.input_transformers_cleanup: list[Any] = []
         self.input_transformers_post: list[Any] = []
         self.events = _MockEvents()
+        self._custom_exc: dict[type[BaseException], Any] = {}
         # Simulate SolveIt pre-populated helpers in `user_ns`
         self.user_ns: dict[str, Any] = {
             "__builtins__": __builtins__,
@@ -63,6 +64,10 @@ class MockIPython:
             "Path": Path,
             "bash": lambda cmd: cmd,
         }
+
+    def set_custom_exc(self, exc_tuple: tuple[type[BaseException], ...], handler: Any) -> None:
+        for exc_cls in exc_tuple:
+            self._custom_exc[exc_cls] = handler
 
     def run_cell(self, raw_source: str) -> Any:
         code = raw_source
@@ -79,14 +84,22 @@ class MockIPython:
 
         tree = ast.parse(code, mode="exec")
         last_val = None
-        if tree.body and isinstance(tree.body[-1], ast.Expr):
-            expr = ast.Expression(tree.body.pop().value)
-            if tree.body:
+        try:
+            if tree.body and isinstance(tree.body[-1], ast.Expr):
+                expr = ast.Expression(tree.body.pop().value)
+                if tree.body:
+                    _run(tree, "exec")
+                last_val = _run(expr, "eval")
+            else:
                 _run(tree, "exec")
-            last_val = _run(expr, "eval")
-        else:
-            _run(tree, "exec")
-        self.events.trigger("post_run_cell")
+        except BaseException as exc:
+            handler = self._custom_exc.get(type(exc))
+            if handler is not None:
+                handler(self, type(exc), exc, exc.__traceback__)
+            else:
+                raise
+        finally:
+            self.events.trigger("post_run_cell")
         return last_val
 
 
@@ -97,6 +110,9 @@ class MockDialogHelper:
         self.msgs: list[dict[str, Any]] = []
         self._counter = 0
         self.current_id: str | None = None
+        self.browser_scripts: list[str] = []
+        self.run_cells_calls: list[list[str]] = []
+        self.last_added_id: str | None = None
 
     def _next_id(self) -> str:
         self._counter += 1
@@ -168,6 +184,7 @@ class MockDialogHelper:
             idx = self._find_idx(msgid)
             ins = idx + 1 if position == "after" else idx
             self.msgs.insert(ins, rec)
+        self.last_added_id = mid
         return mid
 
     def update_msg(
@@ -220,6 +237,14 @@ class MockDialogHelper:
 
     def dialog_link(self, rel_path: str) -> str:
         return f"/dialog_?name={rel_path}"
+
+    def browser(self, js: str, wait: bool = False) -> None:
+        del wait
+        self.browser_scripts.append(js)
+
+    def run_cells(self, ids: list[str] | str) -> None:
+        id_list = ids.split(",") if isinstance(ids, str) else list(ids)
+        self.run_cells_calls.append(id_list)
 
 
 # ---------------------------------------------------------------------------
@@ -582,4 +607,62 @@ def test_async_dialoghelper_bridge_unwraps_via_run_sync(tmp_path: Path) -> None:
     assert ip.run_cell("%return arg0 * 2") == 42
     assert ip.user_ns["y"] == 42
     assert '<a href="/d/notebooks/double.ipynb">Open</a>' in rt.search("double")._repr_html_()
+
+
+def test_default_delete_body_focus_and_multi_dollar_pause_auto_resume(tmp_path: Path) -> None:
+    """Default `on_return='delete'`, body-cell focus on unfold, and multi-`$` silent pause + auto-resume."""
+    assert LitlibConfig().on_return == "delete"
+
+    ip, dh, rt = _setup_mock_solveit(tmp_path)  # uses default on_return="delete"
+    ip.run_cell("x = 5")
+
+    # 1. Multi-`$` cell: `a = $step1(x)\nb = $step2(a)` — `$step1` is missing
+    multi_src = "a = $step1(x)\nb = $step2(a)"
+    m_call = dh.add_msg(multi_src, msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell(multi_src)
+
+    # `_LitlibPause` silently halted before line 2: ONLY `$step1` unfolded, NOT `$step2`!
+    assert len(rt._frame_stack) == 1
+    assert rt._frame_stack[0].call_name == "step1"
+    assert rt._frame_stack[0].replay_caller is True
+
+    # Visual order is [caller, header, inputs, body, %return], AND `body` was added LAST + focused in edit mode!
+    assert len(dh.msgs) == 5
+    header_m, inputs_m, body_m, ret_m = dh.msgs[1], dh.msgs[2], dh.msgs[3], dh.msgs[4]
+    assert inputs_m["content"] == "# inputs: x"
+    assert body_m["content"] == ""
+    assert ret_m["content"] == "%return "
+    assert dh.last_added_id == body_m["id"]
+    assert dh.browser_scripts and json.dumps(body_m["id"]) in dh.browser_scripts[-1]
+    assert "const wantEdit = true;" in dh.browser_scripts[-1]
+
+    # Finish `$step1`: default `on_return='delete'` removes all 4 builder cells AND auto-resumes `m_call` via `run_cells`!
+    dh.update_msg(ret_m["id"], content="%return x + 10")
+    dh.current_id = ret_m["id"]
+    assert ip.run_cell("%return x + 10") == 15
+    assert len(dh.msgs) == 1  # builder cells deleted cleanly!
+    assert dh.run_cells_calls == [[m_call]]
+
+    # Simulate SolveIt executing `run_cells([m_call])`: `$step1(5)` returns 15, then `$step2(15)` unfolds!
+    dh.current_id = m_call
+    ip.run_cell(multi_src)
+    assert len(rt._frame_stack) == 1
+    assert rt._frame_stack[0].call_name == "step2"
+    assert ip.user_ns["a"] == 15
+
+    ret2 = dh.msgs[-1]
+    dh.update_msg(ret2["id"], content="%return a * 2")
+    dh.current_id = ret2["id"]
+    assert ip.run_cell("%return a * 2") == 30
+    assert len(dh.msgs) == 1
+    assert dh.run_cells_calls == [[m_call], [m_call]]
+
+    # Final auto-resume finishes the entire multi-`$` cell with zero errors!
+    dh.current_id = m_call
+    ip.run_cell(multi_src)
+    assert len(rt._frame_stack) == 0
+    assert ip.user_ns["a"] == 15
+    assert ip.user_ns["b"] == 30
+
 

@@ -79,7 +79,7 @@ def init_workspace(
     *,
     notebooks_dir: str = "notebooks",
     inputs_style: str = "comment",
-    on_return: str = "collapse",
+    on_return: str = "delete",
     focus_mode: str = "off",
     autoreload: bool = True,
     pycachy: bool = True,
@@ -128,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("dir", nargs="?", default=".", help="Target workspace directory (default: .)")
     p_init.add_argument("--notebooks-dir", default="notebooks", help="Sub-notebook root folder (default: notebooks)")
     p_init.add_argument("--inputs-style", choices=["comment", "magic"], default="comment")
-    p_init.add_argument("--on-return", choices=["collapse", "delete"], default="collapse")
+    p_init.add_argument("--on-return", choices=["delete", "collapse"], default="delete")
     p_init.add_argument("--focus-mode", choices=["off", "skip", "collapse"], default="off")
     p_init.add_argument("--no-autoreload", action="store_true", help="Omit %autoreload 2 from CRAFT.ipynb")
     p_init.add_argument("--no-pycachy", action="store_true", help="Omit pycachy enable_cachy() from CRAFT.ipynb")

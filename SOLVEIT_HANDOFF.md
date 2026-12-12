@@ -83,12 +83,12 @@ SolveIt stores dialogs as `.ipynb` with SolveIt-specific cell metadata. Verify t
 
 Remember to test these 3 configurable switches live in SolveIt and update `.litlib.toml` once you know what feels best:
 
-1. **`on_return`: `"collapse"` (default) vs `"delete"`**
+1. **`on_return`: `"delete"` (default) vs `"collapse"`**
    ```python
-   %litlib_config on_return=delete    # or per-call: %return --delete out
-   %litlib_config on_return=collapse  # default: folds under `#### ✓ $foo` + skipped=1
+   %litlib_config on_return=delete    # default: removes builder cells cleanly
+   %litlib_config on_return=collapse  # folds under `#### ✓ $foo` + skipped=1
    ```
-   Compare whether you prefer a collapsed audit trail (`collapse`) or a spotless parent dialog (`delete`).
+   Compare whether you prefer a spotless parent dialog (`delete`) or a collapsed audit trail (`collapse`).
 
 2. **`inputs_style`: `"comment"` (default) vs `"magic"`**
    ```python
