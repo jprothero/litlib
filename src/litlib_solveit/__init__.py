@@ -33,6 +33,18 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
     rt = LitlibRuntime(ip=ip)
     rt.register_post_run_hook()
     rt.register_pause_handler()
+    if hasattr(ip, 'register_magic_function') and ip.find_line_magic('return') is None:
+        import ast
+        from IPython.core.magic import no_var_expand
+
+        @no_var_expand
+        def _return_magic(line):
+            src = ''.join(ipython_input_transformer([f'%return {line}\n']))
+            code = compile(src, '<litlib %return>', 'eval', flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+            return eval(code, ip.user_ns)
+
+        rt._return_magic = _return_magic
+        ip.register_magic_function(_return_magic, 'line', 'return')
 
     def litlib_search(query: str, prefix: str = "", top_k: int = 6) -> str:
         """Search reusable sub-notebooks under `notebooks/` by intent, name, or folder prefix."""
@@ -55,6 +67,8 @@ def unload_ipython_extension(ip: Any) -> None:
         if ipython_input_transformer in tfs:
             tfs.remove(ipython_input_transformer)
     rt = ip.user_ns.pop("__litlib__", None)
+    if rt is not None and getattr(rt, '_return_magic', None) is not None and ip.find_line_magic('return') is rt._return_magic:
+        ip.magics_manager.magics['line'].pop('return')
     if isinstance(rt, LitlibRuntime):
         events = getattr(ip, "events", None)
         if events is not None and hasattr(events, "unregister"):
