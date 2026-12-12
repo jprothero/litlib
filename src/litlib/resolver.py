@@ -174,37 +174,134 @@ def _cell_is_exported(cell: NotebookNode) -> bool:
     return False
 
 
+_SOLVEIT_BOOL_FLAGS = (
+    "exported",
+    "skipped",
+    "i_collapsed",
+    "o_collapsed",
+    "heading_collapsed",
+    "pinned",
+)
+
+
+def _build_sparse_solveit_meta(
+    *,
+    msg_type: str,
+    cell_type: str,
+    flags: dict[str, Any],
+    output: str = "",
+) -> dict[str, Any]:
+    """Keep only non-default SolveIt metadata (and `output` only on non-code cells such as AI prompts)."""
+    si: dict[str, Any] = {}
+    default_msg_type = "code" if cell_type == "code" else "note"
+    if msg_type and msg_type != default_msg_type:
+        si["msg_type"] = msg_type
+    for k in _SOLVEIT_BOOL_FLAGS:
+        if flags.get(k):
+            si[k] = 1
+    if cell_type != "code" and output:
+        si["output"] = output
+    return si
+
+
 def messages_to_notebook(messages: list[dict[str, Any]], *, inputs_spec: str | None = None) -> NotebookNode:
-    """Convert SolveIt `dialoghelper` message dicts into a lossless standard `.ipynb` notebook."""
+    """Convert SolveIt `dialoghelper` messages into a git-clean `.ipynb` notebook.
+
+    Strips volatile code-cell outputs, execution counts, and random cell UUIDs while preserving
+    notes, SolveIt AI prompt replies, non-default SolveIt flags (`exported`, `skipped`, ...),
+    and `metadata.litlib`.
+    """
     cells: list[NotebookNode] = []
-    for m in messages:
+    for idx, m in enumerate(messages):
         msg_type = str(m.get("msg_type") or "code")
         content = str(m.get("content") or "")
         output = str(m.get("output") or "")
-        si_meta = {
-            "msg_type": msg_type,
-            "exported": int(bool(m.get("exported", 0))),
-            "skipped": int(bool(m.get("skipped", 0))),
-            "i_collapsed": int(bool(m.get("i_collapsed", 0))),
-            "o_collapsed": int(bool(m.get("o_collapsed", 0))),
-            "heading_collapsed": int(bool(m.get("heading_collapsed", 0))),
-            "pinned": int(bool(m.get("pinned", 0))),
-        }
-        if output:
-            si_meta["output"] = output
+        cid = f"c{idx:03d}"
         if msg_type == "code":
-            cell = new_code_cell(content)
-            if output:
-                cell.outputs = [nbformat.v4.new_output("stream", name="stdout", text=output)]
+            cell = new_code_cell(content, id=cid)
+            cell.execution_count = None
+            cell.outputs = []
         else:
-            # Both `note` and `prompt` persist cleanly as markdown cells with full SolveIt metadata
-            cell = new_markdown_cell(content)
-        cell.metadata["solveit"] = si_meta
+            # Both `note` and `prompt` persist cleanly as markdown cells with SolveIt metadata
+            cell = new_markdown_cell(content, id=cid)
+        si_meta = _build_sparse_solveit_meta(
+            msg_type=msg_type,
+            cell_type=cell.cell_type,
+            flags=m,
+            output=output,
+        )
+        if si_meta:
+            cell.metadata["solveit"] = si_meta
         cells.append(cell)
     nb_meta: dict[str, Any] = {"version": 1}
     if inputs_spec is not None:
         nb_meta["inputs"] = inputs_spec
     return new_notebook(cells=cells, metadata={"litlib": nb_meta})
+
+
+def clean_notebook(nb: NotebookNode) -> NotebookNode:
+    """Normalize an `.ipynb` in `nbdev_clean` style while preserving `litlib` and SolveIt metadata.
+
+    - Assigns deterministic cell IDs (`c000`, `c001`, ...) so unchanged cells never churn in git diffs.
+    - Strips code-cell `outputs`, `execution_count`, and volatile Jupyter metadata (`kernelspec`, etc.).
+    - Preserves `metadata.litlib` (inputs), `exported` / SolveIt flags, and AI `prompt` replies.
+    """
+    cleaned_cells: list[NotebookNode] = []
+    for idx, cell in enumerate(nb.cells):
+        meta = cell.get("metadata") or {}
+        si = meta.get("solveit") or {}
+        raw_msg_type = si.get("msg_type") or meta.get("msg_type")
+        if raw_msg_type:
+            msg_type = str(raw_msg_type)
+        else:
+            msg_type = "code" if cell.cell_type == "code" else "note"
+
+        flags = {k: (si.get(k) or meta.get(k) or 0) for k in _SOLVEIT_BOOL_FLAGS}
+        output = str(si.get("output") or "")
+        cid = f"c{idx:03d}"
+        src = str(cell.get("source") or "")
+        if cell.cell_type == "code":
+            new_cell = new_code_cell(src, id=cid)
+            new_cell.execution_count = None
+            new_cell.outputs = []
+        elif cell.cell_type == "raw":
+            new_cell = nbformat.v4.new_raw_cell(src, id=cid)
+        else:
+            new_cell = new_markdown_cell(src, id=cid)
+
+        si_meta = _build_sparse_solveit_meta(
+            msg_type=msg_type,
+            cell_type=new_cell.cell_type,
+            flags=flags,
+            output=output,
+        )
+        if si_meta:
+            new_cell.metadata["solveit"] = si_meta
+        cleaned_cells.append(new_cell)
+
+    nb_meta: dict[str, Any] = {}
+    raw_litlib = (nb.get("metadata") or {}).get("litlib")
+    if isinstance(raw_litlib, dict):
+        nb_meta["litlib"] = dict(raw_litlib)
+    return new_notebook(cells=cleaned_cells, metadata=nb_meta)
+
+
+def _serialize_notebook(nb: NotebookNode) -> str:
+    text = nbformat.writes(nb)
+    return text if text.endswith("\n") else text + "\n"
+
+
+def clean_notebook_file(nb_path: Path) -> bool:
+    """Clean a single `.ipynb` file in place. Returns `True` iff the file contents changed."""
+    nb_path = Path(nb_path)
+    before = nb_path.read_text(encoding="utf-8")
+    nb = nbformat.reads(before, as_version=4)
+    cleaned = clean_notebook(nb)
+    after = _serialize_notebook(cleaned)
+    if after == before:
+        return False
+    nb_path.write_text(after, encoding="utf-8", newline="\n")
+    return True
 
 
 def notebook_to_messages(nb: NotebookNode) -> list[dict[str, Any]]:
@@ -247,7 +344,7 @@ def read_notebook(nb_path: Path) -> NotebookNode:
 
 def write_notebook(nb: NotebookNode, nb_path: Path) -> Path:
     nb_path.parent.mkdir(parents=True, exist_ok=True)
-    nbformat.write(nb, str(nb_path))
+    nb_path.write_text(_serialize_notebook(nb), encoding="utf-8", newline="\n")
     return nb_path
 
 

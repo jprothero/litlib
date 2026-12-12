@@ -935,5 +935,80 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
     assert idx2.entries == {}  # old schema_version=1 ignored cleanly!
 
 
+def test_git_clean_return_and_cli_clean(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    import nbformat
+    from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
+
+    # 1. `messages_to_notebook` (used by `%return`) strips code outputs, uses deterministic cell IDs,
+    #    writes sparse metadata, and preserves AI `prompt` replies + `exported=1` + `litlib.inputs`!
+    msgs = [
+        {"msg_type": "note", "content": "Overview note", "output": ""},
+        {"msg_type": "prompt", "content": "Explain zscore", "output": "Subtract mean, divide by std."},
+        {"msg_type": "code", "content": "out = [x * 2 for x in xs]", "output": "noisy stdout 0x7f1234", "exported": 1},
+        {"msg_type": "code", "content": "%return out", "output": "[2, 4]"},
+    ]
+    p = tmp_path / "notebooks" / "clean_demo.ipynb"
+    write_notebook(messages_to_notebook(msgs, inputs_spec="xs"), p)
+    raw1 = p.read_text(encoding="utf-8")
+
+    # Re-saving identical messages is 100% byte-identical (zero UUID or metadata churn!)
+    write_notebook(messages_to_notebook(msgs, inputs_spec="xs"), p)
+    raw2 = p.read_text(encoding="utf-8")
+    assert raw1 == raw2
+
+    nb = read_notebook(p)
+    assert [c.id for c in nb.cells] == ["c000", "c001", "c002", "c003"]
+    # Note cell has no redundant solveit metadata at all
+    assert nb.cells[0].metadata == {}
+    # Prompt cell preserves `msg_type: "prompt"` and AI reply `output`
+    assert nb.cells[1].metadata["solveit"] == {"msg_type": "prompt", "output": "Subtract mean, divide by std."}
+    # Code cells have outputs stripped, execution_count=None, and sparse metadata (`exported: 1` only where set)
+    assert nb.cells[2].outputs == [] and nb.cells[2].execution_count is None
+    assert nb.cells[2].metadata["solveit"] == {"exported": 1}
+    assert nb.cells[3].outputs == [] and nb.cells[3].execution_count is None
+    assert nb.cells[3].metadata == {}
+    assert nb.metadata == {"litlib": {"version": 1, "inputs": "xs"}}
+
+    # Round-trip back to SolveIt messages restores prompt reply + exported flag cleanly
+    rt_msgs = notebook_to_messages(nb)
+    assert rt_msgs[0]["msg_type"] == "note" and rt_msgs[0]["output"] == ""
+    assert rt_msgs[1]["msg_type"] == "prompt" and rt_msgs[1]["output"] == "Subtract mean, divide by std."
+    assert rt_msgs[2]["msg_type"] == "code" and rt_msgs[2]["exported"] == 1 and rt_msgs[2]["output"] == ""
+
+    # 2. `litlib clean` cleans a dirty notebook edited outside `%return` without losing `litlib` or `prompt` data!
+    dirty_p = tmp_path / "notebooks" / "dirty.ipynb"
+    c_prompt = new_markdown_cell("Ask AI")
+    c_prompt.metadata["solveit"] = {"msg_type": "prompt", "output": "AI answer here", "exported": 0, "pinned": 0}
+    c_code = new_code_cell("y = x + 1")
+    c_code.execution_count = 42
+    c_code.outputs = [nbformat.v4.new_output("stream", name="stdout", text="temp print\n")]
+    c_code.metadata["solveit"] = {"msg_type": "code", "exported": 1, "skipped": 0, "output": "temp print\n"}
+    c_code.metadata["execution"] = {"iopub.status.busy": "2026-01-01T00:00:00Z"}
+    dirty_nb = new_notebook(
+        cells=[c_prompt, c_code],
+        metadata={
+            "litlib": {"version": 1, "inputs": "x"},
+            "kernelspec": {"name": "python3", "display_name": "Python 3"},
+        },
+    )
+    write_notebook(dirty_nb, dirty_p)
+
+    assert cli_main(["clean", "--dir", str(tmp_path)]) == 0
+    out1 = capsys.readouterr().out
+    assert "Cleaned 1 of 2" in out1  # only dirty.ipynb needed cleaning!
+
+    # Second run is a clean 0-change no-op
+    assert cli_main(["clean", "--dir", str(tmp_path)]) == 0
+    assert "Cleaned 0 of 2" in capsys.readouterr().out
+
+    cleaned = read_notebook(dirty_p)
+    assert [c.id for c in cleaned.cells] == ["c000", "c001"]
+    assert cleaned.metadata == {"litlib": {"version": 1, "inputs": "x"}}
+    assert cleaned.cells[0].metadata["solveit"] == {"msg_type": "prompt", "output": "AI answer here"}
+    assert cleaned.cells[1].outputs == [] and cleaned.cells[1].execution_count is None
+    assert cleaned.cells[1].metadata == {"solveit": {"exported": 1}}
+
+
+
 
 

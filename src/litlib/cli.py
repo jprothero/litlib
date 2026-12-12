@@ -1,4 +1,4 @@
-"""CLI for `litlib`: `litlib init` (managed `CRAFT.ipynb` merge), `litlib search`, `litlib index`."""
+"""CLI for `litlib`: `litlib init`, `litlib clean`, `litlib search`, `litlib index`."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
 from litlib.config import CONFIG_FILENAME, PACKAGE_VERSION, LitlibConfig, load_config, save_config
 from litlib.index import NotebookIndex
-from litlib.resolver import read_notebook, write_notebook
+from litlib.resolver import clean_notebook_file, iter_notebooks, read_notebook, write_notebook
 
 
 def _cell_hash(source: str) -> str:
@@ -352,6 +352,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_idx.add_argument("--dir", default=".", help="Workspace directory")
     p_idx.add_argument("--force", action="store_true", help="Force full re-index")
 
+    p_clean = sub.add_parser(
+        "clean",
+        help="Strip volatile code outputs & metadata from notebooks while keeping AI prompt replies",
+    )
+    p_clean.add_argument("paths", nargs="*", help="Specific .ipynb files to clean (default: all under notebooks/)")
+    p_clean.add_argument("--dir", default=".", help="Workspace directory")
+
     return p
 
 
@@ -412,6 +419,14 @@ def main(argv: list[str] | None = None) -> int:
         idx = NotebookIndex(args.dir, notebooks_dir=cfg.notebooks_dir)
         n = idx.refresh(force=bool(args.force))
         print(f"Indexed {n} notebook(s) under {cfg.notebooks_dir}/.")
+        return 0
+
+    if args.command == "clean":
+        cfg = load_config(args.dir)
+        root = Path(args.dir).resolve()
+        targets = [Path(p).resolve() for p in args.paths] if args.paths else iter_notebooks(root, cfg.notebooks_dir)
+        cleaned = sum(1 for p in targets if p.is_file() and clean_notebook_file(p))
+        print(f"Cleaned {cleaned} of {len(targets)} notebook(s).")
         return 0
 
     return 1
