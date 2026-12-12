@@ -29,7 +29,7 @@ from litlib.resolver import (
     resolve_notebook_path,
     write_notebook,
 )
-from litlib.transform import ParsedInputs, parse_inputs_cell, parse_inputs_spec, transform_source
+from litlib.transform import ParsedInputs, parse_inputs_cell, parse_inputs_spec, parse_return_line, transform_source
 
 _IPYTHON_HISTORY_RE = re.compile(r"^(_i?\d*|__|___|In|Out)$")
 
@@ -779,6 +779,8 @@ class LitlibRuntime:
         """Best-effort runtime check for concrete/generic/union annotations (never falsely rejects unknown types)."""
         if ann is inspect.Parameter.empty or ann is Any or ann is object:
             return True
+        if ann is None:
+            return val is None
         origin = typing.get_origin(ann)
         if origin is typing.Union or str(type(ann)) == "<class 'types.UnionType'>":
             return any(LitlibRuntime._matches_annotation(val, a) for a in typing.get_args(ann))
@@ -791,6 +793,30 @@ class LitlibRuntime:
         if isinstance(ann, type):
             return isinstance(val, ann)
         return True
+
+    @classmethod
+    def _validate_return_type(
+        cls,
+        call_name: str,
+        value: Any,
+        return_type: str | None,
+        namespace: dict[str, Any] | None = None,
+    ) -> None:
+        """Validate a returned value against a resolvable `-> T` annotation; silently skips unresolved type names."""
+        if not return_type or not return_type.strip():
+            return
+        eval_ns: dict[str, Any] = {"Any": Any}
+        if namespace:
+            eval_ns.update(namespace)
+        try:
+            resolved = eval(return_type, eval_ns)
+        except Exception:
+            return
+        if not cls._matches_annotation(value, resolved):
+            raise TypeError(
+                f"${call_name}: return value expected {return_type}, "
+                f"got {type(value).__name__} ({value!r})"
+            )
 
     @classmethod
     def _validate_call_args(
@@ -889,7 +915,10 @@ class LitlibRuntime:
 
         self._call_depth += 1
         try:
-            return entry_fn(*args, __litlib__=self, **kwargs)
+            res = entry_fn(*args, __litlib__=self, **kwargs)
+            if compiled.return_type:
+                self._validate_return_type(call_name, res, compiled.return_type, getattr(entry_fn, "__globals__", None))
+            return res
         except _LitlibPendingUnfold:
             raise  # the innermost failing `$call` unfolds, once
         except Exception as exc:
@@ -1262,14 +1291,25 @@ class LitlibRuntime:
         return_type: str | None = None,
         _return_msgid: str | None = None,
     ) -> Any:
-        """Finish the active Mode A frame: save `.ipynb`, compile, index, restore parent RAM, fold/delete."""
-        del return_type  # Parsed directly from the `%return` cell source during compile/index
+        """Finish the active Mode A frame: validate `-> T`, save `.ipynb`, compile, index, restore parent RAM, fold/delete."""
         if not self._frame_stack:
             return value
 
         frame = self._frame_stack[-1]
         eff_action = on_return or self.config.on_return
         to_save, all_frame_ids = await self._acollect_frame_slice(frame, return_msgid=_return_msgid)
+
+        # Validate `%return expr -> T` BEFORE saving or closing the frame so mismatches keep the frame open!
+        eff_return_type = return_type
+        if eff_return_type is None and to_save:
+            for ln in reversed(str(to_save[-1].get("content") or "").splitlines()):
+                pr = parse_return_line(ln)
+                if pr is not None:
+                    eff_return_type = pr.return_type
+                    break
+        if eff_return_type:
+            live_ns = self.ip.user_ns if self.ip is not None else None
+            self._validate_return_type(frame.call_name, value, eff_return_type, live_ns)
 
         # 1. Save full literate dialog to `notebooks/<call_name>.ipynb` (with inputs signature in metadata) & compile
         if to_save:

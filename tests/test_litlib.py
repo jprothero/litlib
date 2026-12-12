@@ -1193,6 +1193,46 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     unload_ipython_extension(ip)
 
 
+def test_return_type_checking_in_frame_and_compiled(tmp_path: Path) -> None:
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+
+    # 1. Inside an open frame, `%return "oops" -> int` raises TypeError AND keeps the frame open & unsaved!
+    ip.run_cell("n = 5")
+    m_call = dh.add_msg("res = $checked_fn(n)", msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell("res = $checked_fn(n)")
+    assert len(rt._frame_stack) == 1
+    ret_m = dh.msgs[-1]
+
+    dh.update_msg(ret_m["id"], content="%return 'oops' -> int")
+    dh.current_id = ret_m["id"]
+    with pytest.raises(TypeError, match=r"\$checked_fn: return value expected int, got str"):
+        ip.run_cell("%return 'oops' -> int")
+    # Frame stayed OPEN, cells were NOT deleted, notebook was NOT saved, and `n` is still bound!
+    assert len(rt._frame_stack) == 1
+    assert ip.user_ns["n"] == 5
+    assert not (tmp_path / "notebooks" / "checked_fn.ipynb").exists()
+
+    # Now fix it so positive `n` returns `int` (passes!) while negative `n` returns `None` (violates `-> int` later!)
+    dh.update_msg(ret_m["id"], content="%return (n * 2 if n > 0 else None) -> int")
+    ip.run_cell("%return (n * 2 if n > 0 else None) -> int")
+    assert len(rt._frame_stack) == 0
+    assert ip.user_ns["res"] == 10
+    assert ip.run_cell("$checked_fn(7)") == 14
+
+    # 2. On a compiled call, returning the wrong type (`None` for `-> int`) AUTO-UNFOLDS `$checked_fn` inline!
+    m_bad = dh.add_msg("bad = $checked_fn(-3)", msg_type="code")
+    dh.current_id = m_bad
+    ip.run_cell("bad = $checked_fn(-3)")
+    assert len(rt._frame_stack) == 1
+    assert rt._frame_stack[0].call_name == "checked_fn"
+    assert ip.user_ns["n"] == -3
+    assert any("TypeError" in m["content"] and "$checked_fn" in m["content"] for m in dh.msgs)
+    ip.run_cell("%revert")
+
+    unload_ipython_extension(ip)
+
+
 
 
 
