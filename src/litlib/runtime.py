@@ -998,6 +998,9 @@ class LitlibRuntime:
             )
             curr_mid = await self.dh.current_msgid()
             if curr_mid and (curr_mid, resolved_name) in self._replay_return_values:
+                # During `run_cell_async` replay, keep memoized values across multi-`$!` steps until the whole cell finishes!
+                if self.dh._msgid_override:
+                    return self._replay_return_values[(curr_mid, resolved_name)]
                 return self._replay_return_values.pop((curr_mid, resolved_name))
         try:
             return self.call(
@@ -1434,6 +1437,9 @@ class LitlibRuntime:
                             finally:
                                 self.dh._msgid_override = prev_override
                             if len(self._frame_stack) == stack_before:
+                                # Whole multi-`$` cell completed cleanly: clear all memos for this caller cell!
+                                for k in [k for k in self._replay_return_values if k[0] == frame.caller_msgid]:
+                                    self._replay_return_values.pop(k, None)
                                 await _focus_after_caller()
                             return
                     await self.dh.run_cells(frame.caller_msgid)
@@ -1455,6 +1461,9 @@ class LitlibRuntime:
         """Undo an active Mode A frame back to its exact previous state (works in-memory AND after a kernel restart)."""
         if self._frame_stack:
             frame = self._frame_stack.pop()
+            if frame.caller_msgid:
+                for k in [k for k in self._replay_return_values if k[0] == frame.caller_msgid]:
+                    self._replay_return_values.pop(k, None)
             _, all_ids = await self._acollect_frame_slice(frame, include_all_inserted=True)
             ids_to_del = all_ids or list(frame.inserted_msgids)
             self._pop_strict_ns(frame, bind_return=False)

@@ -1319,6 +1319,29 @@ def test_multiline_setup_no_replay_and_async_multi_dollar_replay(tmp_path: Path)
         assert ip.user_ns["s1"] == 10 and ip.user_ns["s2"] == 20
         assert dh.run_cells_calls == []
 
+        # 3. Multi-`$!` edit cell (`s1 = $!qa.double(n)\ns2 = $!qa.add_ten(s1)`): must unfold `double`, then `add_ten`,
+        #    and finish cleanly WITHOUT ping-ponging back into `$!qa.double`!
+        multi_edit = "n = 5\ns1 = $!qa.double(n)\ns2 = $!qa.add_ten(s1)"
+        m_me = dh.add_msg(multi_edit, msg_type="code")
+        dh.current_id = m_me
+        await run_cell_async(multi_edit)
+        assert len(rt._frame_stack) == 1 and rt._frame_stack[0].call_name == "qa.double"
+
+        ret_e1 = dh.msgs[-1]
+        dh.update_msg(ret_e1["id"], content="%return n * 3")
+        dh.current_id = ret_e1["id"]
+        await run_cell_async("%return n * 3")
+        assert len(rt._frame_stack) == 1 and rt._frame_stack[0].call_name == "qa.add_ten"
+        assert ip.user_ns["s1"] == 15
+
+        ret_e2 = dh.msgs[-1]
+        dh.update_msg(ret_e2["id"], content="%return s1 + 100")
+        dh.current_id = ret_e2["id"]
+        await run_cell_async("%return s1 + 100")
+        assert len(rt._frame_stack) == 0
+        assert ip.user_ns["s1"] == 15 and ip.user_ns["s2"] == 115
+        assert rt._replay_return_values == {}
+
     asyncio.run(_run_multi())
     unload_ipython_extension(ip)
 
