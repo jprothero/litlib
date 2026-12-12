@@ -1,6 +1,14 @@
-# litlib
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/logo-light.png" />
+    <img alt="litlib" src="./assets/logo-light.png" width="380" />
+  </picture>
+</p>
 
-**Turn your [SolveIt](https://solve.it.com) notebooks into a live, composable library.**
+<p align="center">
+  <strong>Turn your <a href="https://solve.it.com">SolveIt</a> notebooks into a live, composable library.</strong>
+</p>
 
 Call any notebook like a function — `$stats.zscore(xs)`. If it doesn't exist yet (or hits an error), it unfolds **right inline** in a strictly isolated scope with your live RAM objects already bound. Build it with SolveIt's AI, run `%return`, and `litlib` saves the full literate notebook, compiles a fast callable, updates your search index, and folds cleanly back into your main dialog.
 
