@@ -202,27 +202,11 @@ class DialogHelperBridge:
                 if (retries-- > 0) requestAnimationFrame(focusTarget);
                 return;
             }
-            el.scrollIntoView({block: "center", behavior: "smooth"});
-            if (wantEdit) {
-                const ed = el.querySelector('.cm-content, textarea, [contenteditable="true"]');
-                if (ed) {
-                    ed.focus({preventScroll: true});
-                    return;
-                }
-                const clickable = el.querySelector('.msg-content, .code-input, pre, code') || el;
-                clickable.click();
-                setTimeout(() => {
-                    const ed2 = el.querySelector('.cm-content, textarea, [contenteditable="true"]');
-                    if (ed2) ed2.focus({preventScroll: true});
-                }, 40);
-                return;
-            }
-            if (!el.hasAttribute("tabindex")) el.tabIndex = -1;
-            el.click();
-            el.focus({preventScroll: true});
+            selectMsg($(el), {centered: true});
+            if (wantEdit) enterEditMode();
+            else exitEditMode();
         }
-        // Delay slightly so SolveIt's Shift+Enter advance finishes before we claim focus
-        setTimeout(() => requestAnimationFrame(focusTarget), 80);
+        focusTarget();
         """ % (json.dumps(mid), "true" if edit else "false")
         await self._acall("browser", js, wait=False)
 
@@ -448,7 +432,7 @@ class LitlibRuntime:
             try:
                 await fn()
             except Exception:
-                pass
+                traceback.print_exc()
 
     def _current_dialog_path(self) -> str | None:
         return os.environ.get("JUPYGATE_KERNEL_PATH") or None
@@ -775,7 +759,7 @@ class LitlibRuntime:
         caller_source: str | None = None
         if self.dh.available and caller_msgid:
             try:
-                cmsg = await self.dh._acall("read_msg", id=caller_msgid)
+                cmsg = await self.dh._acall("read_msg", n=0, relative=True, id=caller_msgid)
                 if isinstance(cmsg, dict):
                     caller_source = str(cmsg.get("content") or "")
             except Exception:
