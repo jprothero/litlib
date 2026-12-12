@@ -10,11 +10,12 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "nbformat>=5.9",
+    "pycachy",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
-solveit = ["dialoghelper", "pycachy"]
+solveit = ["dialoghelper"]
 
 [project.scripts]
 litlib = "litlib_solveit.cli:main"
