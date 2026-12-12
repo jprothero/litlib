@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -15,9 +16,22 @@ from litlib_solveit.index import NotebookIndex
 from litlib_solveit.resolver import read_notebook, write_notebook
 
 
+def _cell_hash(source: str) -> str:
+    return hashlib.sha256(str(source or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
 def _is_managed_cell(cell: NotebookNode) -> bool:
     meta = (cell.get("metadata") or {}).get("litlib_solveit") or {}
     return bool(meta.get("managed"))
+
+
+def _is_user_customized(cell: NotebookNode) -> bool:
+    """Return True if a managed cell's text was manually edited by the user after litlib wrote it."""
+    meta = (cell.get("metadata") or {}).get("litlib_solveit") or {}
+    stored = meta.get("sha256")
+    if not meta.get("managed") or not stored:
+        return False
+    return _cell_hash(str(cell.source or "")) != str(stored)
 
 
 def _managed_role(cell: NotebookNode) -> str | None:
@@ -55,7 +69,11 @@ def _build_managed_craft_cells(
 
     cells: list[NotebookNode] = []
     if setup_parts:
-        setup_cell = new_code_cell("\n\n".join(setup_parts))
+        setup_src = (
+            "# managed by litlib_solveit — configure via .litlib.toml or `litlib init --no-pycachy --no-autoreload`\n"
+            + "\n\n".join(setup_parts)
+        )
+        setup_cell = new_code_cell(setup_src)
         setup_cell.metadata["solveit"] = {
             "msg_type": "code",
             "exported": 0,
@@ -65,7 +83,12 @@ def _build_managed_craft_cells(
             "heading_collapsed": 0,
             "pinned": 0,
         }
-        setup_cell.metadata["litlib_solveit"] = {"managed": True, "role": "setup", "version": version}
+        setup_cell.metadata["litlib_solveit"] = {
+            "managed": True,
+            "role": "setup",
+            "version": version,
+            "sha256": _cell_hash(setup_src),
+        }
         cells.append(setup_cell)
 
     guide_text = (
@@ -88,7 +111,12 @@ def _build_managed_craft_cells(
         "heading_collapsed": 0,
         "pinned": 1,
     }
-    guide_cell.metadata["litlib_solveit"] = {"managed": True, "role": "guide", "version": version}
+    guide_cell.metadata["litlib_solveit"] = {
+        "managed": True,
+        "role": "guide",
+        "version": version,
+        "sha256": _cell_hash(guide_text),
+    }
     cells.append(guide_cell)
     return cells
 
@@ -141,17 +169,21 @@ def merge_craft_notebook(
     )
     managed_by_role = {_managed_role(c): c for c in new_managed}
 
-    # Replace existing managed cells in-place; insert any missing managed cells (setup at top, guide at end)
+    # Replace unedited managed cells in-place; preserve hand-edited managed cells untouched!
     had_managed = any(_is_managed_cell(c) for c in nb.cells)
     updated_cells: list[NotebookNode] = []
     seen_roles: set[str] = set()
+    customized_roles: list[str] = []
     for c in nb.cells:
         role = _managed_role(c)
         if role is not None:
-            if role in managed_by_role and role not in seen_roles:
+            if _is_user_customized(c):
+                updated_cells.append(c)
+                seen_roles.add(role)
+                customized_roles.append(role)
+            elif role in managed_by_role and role not in seen_roles:
                 updated_cells.append(managed_by_role[role])
                 seen_roles.add(role)
-            # Drop stale/obsolete managed cells (e.g. if user now manually loads everything)
         else:
             updated_cells.append(c)
 
@@ -167,6 +199,7 @@ def merge_craft_notebook(
     return {
         "action": "updated" if had_managed else "merged",
         "user_cells_preserved": len(user_cells),
+        "customized_preserved": customized_roles,
         "managed_cells": len(new_managed),
     }
 
@@ -174,8 +207,8 @@ def merge_craft_notebook(
 def sync_craft_on_load(root_dir: Path, cfg: LitlibConfig, *, version: str = PACKAGE_VERSION) -> str:
     """Called quietly on `%load_ext litlib_solveit`.
 
-    - If workspace has managed `CRAFT.ipynb` cells from an older package version: auto-update ONLY
-      those managed cells in-place (preserving 100% of user cells) and return `"synced"`.
+    - If workspace has unedited managed `CRAFT.ipynb` cells from an older package version: auto-update
+      ONLY those cells in-place (preserving user cells AND hand-edited managed cells) and return `"synced"`.
     - If workspace has NOT run `litlib init` yet (no `.litlib.toml`): return `"needs_init"`.
     - Otherwise: return `"ok"`.
     """
@@ -189,7 +222,7 @@ def sync_craft_on_load(root_dir: Path, cfg: LitlibConfig, *, version: str = PACK
         nb = read_notebook(craft_path)
     except Exception:
         return "ok"
-    managed = [c for c in nb.cells if _is_managed_cell(c)]
+    managed = [c for c in nb.cells if _is_managed_cell(c) and not _is_user_customized(c)]
     if not managed:
         return "ok"
     if all(_managed_version(c) == version for c in managed):

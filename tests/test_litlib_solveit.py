@@ -852,22 +852,35 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
     assert any("%load_ext litlib_solveit" in s for s in sources)
     assert any("litlib_solveit conventions" in s for s in sources)
 
-    # 2. Simulate an older package version (`0.1.0`) in managed cells -> `sync_craft_on_load` auto-updates ONLY managed cells!
+    # 2. Simulate an older package version (`0.1.0`) in managed cells -> `sync_craft_on_load` auto-updates ONLY unedited managed cells!
+    #    Also hand-edit the `setup` cell (removing `enable_cachy`) and verify our sha256 eject preserves the hand-edit!
+    from litlib_solveit.cli import _cell_hash
+
     for c in nb.cells:
         if (c.metadata.get("litlib_solveit") or {}).get("managed"):
             c.metadata["litlib_solveit"]["version"] = "0.1.0"
             if c.metadata["litlib_solveit"]["role"] == "guide":
                 c.source = "OLD OUTDATED GUIDE"
+                c.metadata["litlib_solveit"]["sha256"] = _cell_hash(c.source)  # simulates unedited v0.1.0 guide
+            elif c.metadata["litlib_solveit"]["role"] == "setup":
+                c.source = "%load_ext litlib_solveit  # hand-edited without pycachy"
     write_notebook(nb, craft)
 
     cfg = load_config(proj)
-    assert sync_craft_on_load(proj, cfg, version="0.2.0") == "synced"
+    assert sync_craft_on_load(proj, cfg, version="0.2.1") == "synced"
     nb_after = read_notebook(craft)
     assert any("Do not overwrite me!" in c.source for c in nb_after.cells)
     assert not any("OLD OUTDATED GUIDE" in c.source for c in nb_after.cells)
     assert any("%revert" in c.source for c in nb_after.cells)
-    # Second call is a clean no-op
-    assert sync_craft_on_load(proj, cfg, version="0.2.0") == "ok"
+    assert any("hand-edited without pycachy" in c.source for c in nb_after.cells)
+    assert not any("enable_cachy" in c.source for c in nb_after.cells)
+    # Re-running `litlib init` also preserves the hand-edited setup cell!
+    assert cli_main(["init", str(proj)]) == 0
+    reinit = json.loads(capsys.readouterr().out)
+    assert "setup" in reinit["craft"]["customized_preserved"]
+    assert not any("enable_cachy" in c.source for c in read_notebook(craft).cells)
+    # Second sync call is a clean no-op
+    assert sync_craft_on_load(proj, cfg, version="0.2.1") == "ok"
 
     # 3. `--remove-craft` removes ONLY managed cells, leaving both user cells untouched!
     assert cli_main(["init", str(proj), "--remove-craft"]) == 0
