@@ -644,6 +644,7 @@ class LitlibRuntime:
                 is_edit=p.is_edit,
                 error_summary=err,
                 force_replay=not p.top,
+                explicit_edit=_edit,
             )
             if not p.top:
                 card = _LitlibCard(
@@ -655,7 +656,7 @@ class LitlibRuntime:
                 try:
                     from IPython.display import display
 
-                    display(card)
+                    display(card, metadata={"litlib_frame": self._frame_stack[-1].frame_id})
                 except Exception:
                     pass
                 raise _LitlibPause()
@@ -748,6 +749,7 @@ class LitlibRuntime:
         is_edit: bool,
         error_summary: str | None = None,
         force_replay: bool = False,
+        explicit_edit: bool = False,
     ) -> _LitlibCard:
         existing_nb = read_notebook(nb_path) if is_edit and nb_path.is_file() else None
         existing_inputs, _ = extract_notebook_signature(existing_nb) if existing_nb is not None else (None, None)
@@ -764,7 +766,7 @@ class LitlibRuntime:
                     caller_source = str(cmsg.get("content") or "")
             except Exception:
                 pass
-        replay_caller = force_replay or _needs_caller_replay(caller_source)
+        replay_caller = not explicit_edit and (force_replay or _needs_caller_replay(caller_source))
         # When caller will be replayed cleanly after `%return`, don't double-bind `_assign` prematurely
         eff_assign = None if replay_caller else assign_target
 
@@ -952,6 +954,15 @@ class LitlibRuntime:
         # 3. Fold (`collapse`) or remove (`delete`) builder cells cleanly AFTER `%return` finishes,
         #    then auto-resume multi-`$` caller cells (or keep focus anchored cleanly on caller).
         async def _cleanup_ui() -> None:
+            if self.dh.available and frame.caller_msgid:
+                msg = await self.dh._acall("read_msgid", frame.caller_msgid, raw_outputs=True)
+                outputs = (msg or {}).get("output") or []
+                for i, out in enumerate(outputs):
+                    if out.get("metadata", {}).get("litlib_frame") != frame.frame_id: continue
+                    end = i + 1
+                    if end < len(outputs) and outputs[end].get("ename") == "_LitlibPause": end += 1
+                    await self.dh.update_msg(frame.caller_msgid, output=json.dumps(outputs[:i] + outputs[end:]))
+                    break
             if not self.dh.available or not all_frame_ids:
                 return
             if eff_action == "delete":
