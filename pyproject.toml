@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "litlib-solveit"
-version = "0.2.0"
+version = "0.2.1"
 description = "Minimal literate sub-notebook composition ($call, $!edit, smart search, Mode A inline frames) for SolveIt."
 readme = "README.md"
 requires-python = ">=3.11"
