@@ -29,7 +29,14 @@ from litlib.resolver import (
     resolve_notebook_path,
     write_notebook,
 )
-from litlib.transform import ParsedInputs, parse_inputs_cell, parse_inputs_spec, parse_return_line, transform_source
+from litlib.transform import (
+    ParsedInputs,
+    ipython_input_transformer,
+    parse_inputs_cell,
+    parse_inputs_spec,
+    parse_return_line,
+    transform_source,
+)
 
 _IPYTHON_HISTORY_RE = re.compile(r"^(_i?\d*|__|___|In|Out)$")
 
@@ -402,6 +409,31 @@ class DialogHelperBridge:
             msgs = await self.find_msgs()
             if msgs:
                 return str(msgs[-1].get("id") or "")
+        except Exception:
+            pass
+        return None
+
+    async def read_msg_by_id(self, mid: str) -> dict[str, Any] | None:
+        """Read a specific SolveIt message dict by id reliably across `dialoghelper` versions."""
+        if self._dh is None or not mid:
+            return None
+        if hasattr(self._dh, "read_msgid"):
+            try:
+                msg = await self._acall("read_msgid", mid)
+                if isinstance(msg, dict) and msg.get("id"):
+                    return msg
+            except Exception:
+                pass
+        try:
+            msg = await self._acall("read_msg", id=mid, relative=False)
+            if isinstance(msg, dict) and msg.get("id"):
+                return msg
+        except Exception:
+            pass
+        try:
+            for m in await self.find_msgs():
+                if str(m.get("id") or "") == mid:
+                    return m
         except Exception:
             pass
         return None
@@ -1144,12 +1176,9 @@ class LitlibRuntime:
         caller_msgid = await self.dh.current_msgid()
         caller_source: str | None = None
         if self.dh.available and caller_msgid:
-            try:
-                cmsg = await self.dh._acall("read_msg", n=0, relative=True, id=caller_msgid)
-                if isinstance(cmsg, dict):
-                    caller_source = str(cmsg.get("content") or "")
-            except Exception:
-                pass
+            cmsg = await self.dh.read_msg_by_id(caller_msgid)
+            if isinstance(cmsg, dict):
+                caller_source = str(cmsg.get("content") or "")
         # `_needs_caller_replay` already returns False for standalone `$!foo()` / `res = $!foo()`,
         # while returning True for `%return $!step2()` or `a = $!step1()\nb = $step2(a)`!
         direct_parent_return = bool(self._frame_stack) and not force_replay and _is_direct_return_call(caller_source)
@@ -1456,30 +1485,38 @@ class LitlibRuntime:
                     await self.aemit(value, _return_msgid=frame.caller_msgid)
                 else:
                     self._replay_return_values[(frame.caller_msgid, frame.call_name)] = value
-                    if self.ip is not None and hasattr(self.ip, "run_cell_async"):
-                        # Replay directly on our live IPython shell so `ipython_input_transformer` ALWAYS runs
-                        # (SolveIt's `dialoghelper.core.run_cells` bypasses `input_transformers_cleanup`!).
-                        caller_src = ""
+                    caller_src = ""
+                    cmsg = await self.dh.read_msg_by_id(frame.caller_msgid)
+                    if isinstance(cmsg, dict):
+                        caller_src = str(cmsg.get("content") or "")
+                    if self.ip is not None and caller_src.strip():
+                        # Replay directly in `self.ip.user_ns` through our own `ipython_input_transformer`
+                        # (works identically in SolveIt's `kernmini`, ipykernel, and tests; never hits
+                        # `dialoghelper.core.run_cells` bypassing `input_transformers_cleanup`!).
+                        stack_before = len(self._frame_stack)
+                        prev_override = self.dh._msgid_override
+                        self.dh._msgid_override = frame.caller_msgid
                         try:
-                            cmsg = await self.dh._acall("read_msg", n=0, relative=True, id=frame.caller_msgid)
-                            if isinstance(cmsg, dict):
-                                caller_src = str(cmsg.get("content") or "")
-                        except Exception:
+                            rewritten = "".join(ipython_input_transformer(caller_src.splitlines(keepends=True)))
+                            code_obj = compile(
+                                rewritten,
+                                "<litlib replay>",
+                                "exec",
+                                flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT,
+                            )
+                            res = eval(code_obj, self.ip.user_ns, self.ip.user_ns)
+                            if inspect.iscoroutine(res):
+                                await res
+                        except _LitlibPause:
                             pass
-                        if caller_src.strip():
-                            stack_before = len(self._frame_stack)
-                            prev_override = self.dh._msgid_override
-                            self.dh._msgid_override = frame.caller_msgid
-                            try:
-                                await self.ip.run_cell_async(caller_src)
-                            finally:
-                                self.dh._msgid_override = prev_override
-                            if len(self._frame_stack) == stack_before:
-                                # Whole multi-`$` cell completed cleanly: clear all memos for this caller cell!
-                                for k in [k for k in self._replay_return_values if k[0] == frame.caller_msgid]:
-                                    self._replay_return_values.pop(k, None)
-                                await _focus_after_caller()
-                            return
+                        finally:
+                            self.dh._msgid_override = prev_override
+                        if len(self._frame_stack) == stack_before:
+                            # Whole multi-`$` cell completed cleanly: clear all memos for this caller cell!
+                            for k in [k for k in self._replay_return_values if k[0] == frame.caller_msgid]:
+                                self._replay_return_values.pop(k, None)
+                            await _focus_after_caller()
+                        return
                     await self.dh.run_cells(frame.caller_msgid)
             elif frame.caller_msgid:
                 # Advance focus to the cell right after the completed `$` call (Shift+Enter flow),

@@ -694,17 +694,12 @@ def test_default_delete_body_focus_and_multi_dollar_pause_auto_resume(tmp_path: 
     assert "const wantEdit = true;" in dh.browser_scripts[-1]
 
     # Finish `$step1`: default `on_return='delete'` removes all 3 builder cells, stores `inputs="x"` in metadata,
-    # AND auto-resumes `m_call` via `run_cells`!
+    # AND automatically replays `m_call` right inside post-run -> unfolding `$step2(15)` immediately!
     dh.update_msg(ret_m["id"], content="%return x + 10")
     dh.current_id = ret_m["id"]
     assert ip.run_cell("%return x + 10") == 15
     assert read_notebook(tmp_path / "notebooks" / "step1.ipynb").metadata["litlib"]["inputs"] == "x"
-    assert len(dh.msgs) == 1  # builder cells deleted cleanly!
-    assert dh.run_cells_calls == [[m_call]]
-
-    # Simulate SolveIt executing `run_cells([m_call])`: `$step1(5)` returns 15, then `$step2(15)` unfolds!
-    dh.current_id = m_call
-    ip.run_cell(multi_src)
+    assert dh.run_cells_calls == []
     assert len(rt._frame_stack) == 1
     assert rt._frame_stack[0].call_name == "step2"
     assert ip.user_ns["a"] == 15
@@ -714,11 +709,6 @@ def test_default_delete_body_focus_and_multi_dollar_pause_auto_resume(tmp_path: 
     dh.current_id = ret2["id"]
     assert ip.run_cell("%return a * 2") == 30
     assert len(dh.msgs) == 1
-    assert dh.run_cells_calls == [[m_call], [m_call]]
-
-    # Final auto-resume finishes the entire multi-`$` cell with zero errors!
-    dh.current_id = m_call
-    ip.run_cell(multi_src)
     assert len(rt._frame_stack) == 0
     assert ip.user_ns["a"] == 15
     assert ip.user_ns["b"] == 30
