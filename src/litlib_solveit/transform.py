@@ -10,6 +10,7 @@ Rewrites exactly four literate constructs in Python code cells:
 
 Pure `# inputs: x, y` comments are left untouched as valid Python and parsed statically
 by `parse_inputs_cell()` when compiling or binding a sub-notebook.
+The IPython entry point additionally awaits top-level calls (`acall`/`aemit`/`aabort`/`asearch`).
 """
 
 from __future__ import annotations
@@ -452,10 +453,60 @@ def transform_source(source: str) -> str:
     return "".join(out_lines)
 
 
+_ASYNC_NAMES = {"call": "acall", "emit": "aemit", "abort": "aabort", "search": "asearch"}
+_SYNC_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _await_top_level(code: str) -> str:
+    """Rewrite top-level `__litlib__.call/emit/abort/search(...)` into `(await __litlib__.acall/...(...))`.
+
+    Calls inside `def`, `lambda`, `class` bodies and comprehensions stay synchronous (`await` is invalid there).
+    Unparseable code is returned unchanged so Python reports the user's own `SyntaxError`.
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    sites: list[ast.Call] = []
+
+    def visit(node: ast.AST, top: bool) -> None:
+        f = getattr(node, "func", None)
+        if (
+            top
+            and isinstance(node, ast.Call)
+            and isinstance(f, ast.Attribute)
+            and f.attr in _ASYNC_NAMES
+            and isinstance(f.value, ast.Name)
+            and f.value.id == "__litlib__"
+        ):
+            sites.append(node)
+        for child in ast.iter_child_nodes(node):
+            visit(child, top and not isinstance(node, _SYNC_SCOPES))
+
+    visit(tree, True)
+    if not sites:
+        return code
+    # AST columns are UTF-8 byte offsets: edit encoded lines, last position first
+    blines = code.encode().split(b"\n")
+    edits: list[tuple[int, int, int, bytes]] = []
+    for node in sites:
+        f = node.func
+        edits.append((node.end_lineno, node.end_col_offset, 0, b")"))
+        edits.append((f.end_lineno, f.end_col_offset - len(f.attr), len(f.attr), _ASYNC_NAMES[f.attr].encode()))
+        edits.append((node.lineno, node.col_offset, 0, b"(await "))
+    for lineno, col, n_del, ins in sorted(edits, key=lambda e: e[:2], reverse=True):
+        b = blines[lineno - 1]
+        blines[lineno - 1] = b[:col] + ins + b[col + n_del :]
+    return b"\n".join(blines).decode()
+
+
 def ipython_input_transformer(lines: list[str]) -> list[str]:
-    """IPython `input_transformers_post` entry point."""
+    """IPython `input_transformers_cleanup` entry point (runs before IPython's own `%` magic handling).
+
+    Unlike `transform_source`, top-level litlib calls are awaited so `dialoghelper` runs on the kernel's own loop.
+    """
     joined = "".join(lines)
     transformed = transform_source(joined)
     if transformed == joined:
         return lines
-    return transformed.splitlines(keepends=True)
+    return _await_top_level(transformed).splitlines(keepends=True)

@@ -25,9 +25,10 @@ __all__ = [
 
 def load_ipython_extension(ip: Any) -> LitlibRuntime:
     """Register `$` / `$!` / `$"..."` / `%return` transform, Mode A runtime, and `&litlib_*` AI tools."""
-    # Avoid duplicate transformer registration on `%reload_ext litlib_solveit`
-    if ipython_input_transformer not in ip.input_transformers_post:
-        ip.input_transformers_post.append(ipython_input_transformer)
+    # `cleanup` transformers run before IPython rewrites `%return`/`%inputs` into `run_line_magic(...)`;
+    # avoid duplicate registration on `%reload_ext litlib_solveit`
+    if ipython_input_transformer not in ip.input_transformers_cleanup:
+        ip.input_transformers_cleanup.append(ipython_input_transformer)
 
     rt = LitlibRuntime(ip=ip)
     rt.register_post_run_hook()
@@ -49,8 +50,9 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
 
 
 def unload_ipython_extension(ip: Any) -> None:
-    if ipython_input_transformer in ip.input_transformers_post:
-        ip.input_transformers_post.remove(ipython_input_transformer)
+    for tfs in (ip.input_transformers_cleanup, ip.input_transformers_post):  # `post`: kernels loaded by older versions
+        if ipython_input_transformer in tfs:
+            tfs.remove(ipython_input_transformer)
     rt = ip.user_ns.pop("__litlib__", None)
     if isinstance(rt, LitlibRuntime):
         events = getattr(ip, "events", None)

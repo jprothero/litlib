@@ -53,6 +53,7 @@ class _MockEvents:
 
 class MockIPython:
     def __init__(self) -> None:
+        self.input_transformers_cleanup: list[Any] = []
         self.input_transformers_post: list[Any] = []
         self.events = _MockEvents()
         # Simulate SolveIt pre-populated helpers in `user_ns`
@@ -65,20 +66,26 @@ class MockIPython:
 
     def run_cell(self, raw_source: str) -> Any:
         code = raw_source
-        for tf in self.input_transformers_post:
+        for tf in self.input_transformers_cleanup + self.input_transformers_post:
             code = "".join(tf(code.splitlines(keepends=True)))
-        # Execute statements, returning last expression value like IPython
+        # Execute statements, returning last expression value like IPython (top-level `await` like its autoawait)
         import ast
+        import asyncio
+        import inspect
+
+        def _run(node: Any, mode: str) -> Any:
+            res = eval(compile(node, "<cell>", mode, flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT), self.user_ns, self.user_ns)
+            return asyncio.run(res) if inspect.iscoroutine(res) else res
 
         tree = ast.parse(code, mode="exec")
         last_val = None
         if tree.body and isinstance(tree.body[-1], ast.Expr):
             expr = ast.Expression(tree.body.pop().value)
             if tree.body:
-                exec(compile(tree, "<cell>", "exec"), self.user_ns, self.user_ns)
-            last_val = eval(compile(expr, "<cell>", "eval"), self.user_ns, self.user_ns)
+                _run(tree, "exec")
+            last_val = _run(expr, "eval")
         else:
-            exec(compile(tree, "<cell>", "exec"), self.user_ns, self.user_ns)
+            _run(tree, "exec")
         self.events.trigger("post_run_cell")
         return last_val
 
@@ -388,7 +395,7 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
 
     # Unfolded cells: header note + `# inputs: raw` + blank body + `%return `
     assert len(dh.msgs) == 3 + 4
-    header_m, inputs_m, body_m, ret_m = dh.msgs[3], dh.msgs[4], dh.msgs[5], dh.msgs[6]
+    header_m, inputs_m, body_m, ret_m = dh.msgs[3:7]
     assert header_m["msg_type"] == "note" and "$clean_pos" in header_m["content"]
     assert inputs_m["content"] == "# inputs: raw"
 
@@ -409,6 +416,9 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     assert "out" not in ip.user_ns  # child temp var did NOT leak to parent!
 
     # `on_return="collapse"` folded header & skipped all builder cells
+    assert dh.msgs[-2]["id"] == ret_m["id"]
+    assert dh.msgs[-1]["content"].startswith("#### ↳ Call")
+    assert dh.msgs[2]["id"] == m_call and not dh.msgs[2]["skipped"]
     assert dh.read_msg(id=header_m["id"])["heading_collapsed"] == 1  # type: ignore[index]
     assert dh.read_msg(id=header_m["id"])["skipped"] == 1  # type: ignore[index]
     assert dh.read_msg(id=m_prompt)["i_collapsed"] == 1 and dh.read_msg(id=m_prompt)["skipped"] == 1  # type: ignore[index]
@@ -526,7 +536,7 @@ def test_cli_init_craft_notebook_and_flags(tmp_path: Path, capsys: pytest.Captur
 
 
 def test_async_dialoghelper_bridge_unwraps_via_run_sync(tmp_path: Path) -> None:
-    """Verify `DialogHelperBridge` transparently runs `async def` `dialoghelper.core` APIs via `run_sync`."""
+    """Verify `async def` `dialoghelper.core` APIs: Mode A frames await them; sync `search()` links unwrap via `run_sync`."""
     import asyncio
 
     inner = MockDialogHelper()
