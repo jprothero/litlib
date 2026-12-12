@@ -237,10 +237,17 @@ class DialogHelperBridge:
         const waitId = %s ? ("_" + %s) : null;
         const topId = %s ? ("_" + %s) : null;
         let retries = 45;
-        function alignTop() {
+        function alignTopIfNeeded() {
             if (!topId) return;
             const topEl = document.getElementById(topId);
+            const endEl = waitId ? document.getElementById(waitId) : document.getElementById(id);
             if (!topEl) return;
+            const topRect = topEl.getBoundingClientRect();
+            const endRect = (endEl || topEl).getBoundingClientRect();
+            const vh = window.innerHeight || document.documentElement.clientHeight;
+            const alreadyVisible = topRect.top >= 56 && endRect.bottom <= vh - 16;
+            const alreadyAtTop = topRect.top >= 56 && topRect.top <= 88;
+            if (alreadyVisible || alreadyAtTop) return;
             const prevMargin = topEl.style.scrollMarginTop;
             topEl.style.scrollMarginTop = "64px";
             topEl.scrollIntoView({block: "start", behavior: "auto"});
@@ -254,12 +261,15 @@ class DialogHelperBridge:
                 if (retries-- > 0) requestAnimationFrame(focusTarget);
                 return;
             }
-            selectMsg($(el), {centered: !topId});
+            const vh = window.innerHeight || document.documentElement.clientHeight;
+            const r = el.getBoundingClientRect();
+            const inView = r.top >= 56 && r.bottom <= vh - 24;
+            selectMsg($(el), {centered: !topId && !inView});
             if (wantEdit) enterEditMode();
             else exitEditMode();
             if (topId) {
-                alignTop();
-                setTimeout(alignTop, 120);
+                alignTopIfNeeded();
+                setTimeout(alignTopIfNeeded, 120);
             }
         }
         focusTarget();
