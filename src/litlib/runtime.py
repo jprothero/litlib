@@ -220,27 +220,57 @@ class DialogHelperBridge:
         res = getattr(self._dh, fn_name)(*args, **kwargs)
         return await res if inspect.isawaitable(res) else res
 
-    async def focus_cell(self, mid: str, *, edit: bool = True) -> None:
-        """Select and focus a SolveIt message cell (landing inside its code editor when `edit=True`)."""
+    async def focus_cell(
+        self,
+        mid: str,
+        *,
+        edit: bool = True,
+        wait_for_mid: str | None = None,
+        scroll_top_mid: str | None = None,
+    ) -> None:
+        """Select/focus a SolveIt message cell, optionally waiting for `wait_for_mid` and aligning `scroll_top_mid` to the top."""
         if not hasattr(self._dh, "browser"):
             return
         js = r"""
         const id = "_" + %s;
         const wantEdit = %s;
-        let retries = 35;
+        const waitId = %s ? ("_" + %s) : null;
+        const topId = %s ? ("_" + %s) : null;
+        let retries = 45;
+        function alignTop() {
+            if (!topId) return;
+            const topEl = document.getElementById(topId);
+            if (!topEl) return;
+            const prevMargin = topEl.style.scrollMarginTop;
+            topEl.style.scrollMarginTop = "64px";
+            topEl.scrollIntoView({block: "start", behavior: "auto"});
+            topEl.style.scrollMarginTop = prevMargin;
+        }
         function focusTarget() {
             if (!document.hasFocus()) return;
             const el = document.getElementById(id);
-            if (!el) {
+            const waitEl = waitId ? document.getElementById(waitId) : el;
+            if (!el || !waitEl) {
                 if (retries-- > 0) requestAnimationFrame(focusTarget);
                 return;
             }
-            selectMsg($(el), {centered: true});
+            selectMsg($(el), {centered: !topId});
             if (wantEdit) enterEditMode();
             else exitEditMode();
+            if (topId) {
+                alignTop();
+                setTimeout(alignTop, 120);
+            }
         }
         focusTarget();
-        """ % (json.dumps(mid), "true" if edit else "false")
+        """ % (
+            json.dumps(mid),
+            "true" if edit else "false",
+            json.dumps(wait_for_mid),
+            json.dumps(wait_for_mid),
+            json.dumps(scroll_top_mid),
+            json.dumps(scroll_top_mid),
+        )
         await self._acall("browser", js, wait=False)
 
     async def focus_header(self, mid: str) -> None:
@@ -914,9 +944,17 @@ class LitlibRuntime:
         self._frame_stack.append(frame)
         self._save_checkpoint()
         if focus_msgid:
+            last_inserted = inserted[-1] if inserted else focus_msgid
+            top_anchor = caller_msgid or header_msgid
+
             async def _focus_body() -> None:
                 if self._frame_stack and self._frame_stack[-1] is frame:
-                    await self.dh.focus_cell(focus_msgid, edit=(focus_msgid != header_msgid))
+                    await self.dh.focus_cell(
+                        focus_msgid,
+                        edit=(focus_msgid != header_msgid),
+                        wait_for_mid=last_inserted,
+                        scroll_top_mid=top_anchor,
+                    )
             await self._aschedule_post_run(_focus_body)
 
         tone = "rose" if error_summary else "indigo"

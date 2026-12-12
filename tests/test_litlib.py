@@ -426,6 +426,12 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     header_m, body_m, ret_m = dh.msgs[3:6]
     assert header_m["msg_type"] == "note" and "$clean_pos(raw)" in header_m["content"]
     assert body_m["content"] == "" and ret_m["content"] == "%return "
+    # Focus JS waits for the last inserted cell (`%return`) and aligns the caller `$` cell to the top
+    assert dh.browser_scripts
+    focus_js = dh.browser_scripts[-1]
+    assert f'"{body_m["id"]}"' in focus_js
+    assert f'"{ret_m["id"]}"' in focus_js
+    assert f'"{m_call}"' in focus_js and 'block: "start"' in focus_js
 
     # Author inline: add a SolveIt AI prompt + exploratory check + exported implementation
     m_prompt = dh.add_msg("Filter positives cleanly", msg_type="prompt", msgid=body_m["id"], output="Use a list comp.")
