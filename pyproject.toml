@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "litlib"
 version = "0.2.1"
-description = "Minimal literate sub-notebook composition ($call, $!edit, smart search, Mode A inline frames) for SolveIt."
+description = "Build a live, composable library of notebooks inside SolveIt — call any notebook like a function, author inline in strict scope, and search your library by intent."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
