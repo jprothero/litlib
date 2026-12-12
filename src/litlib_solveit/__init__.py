@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import importlib
+import sys
 from typing import Any
 
+from litlib_solveit.config import PACKAGE_VERSION as __version__
 from litlib_solveit.config import LitlibConfig, load_config, save_config
 from litlib_solveit.index import NotebookIndex, SearchHit, SearchResults
 from litlib_solveit.runtime import LitlibRuntime
 from litlib_solveit.transform import ipython_input_transformer, transform_source
 
 __all__ = [
+    "__version__",
     "LitlibConfig",
     "LitlibRuntime",
     "NotebookIndex",
@@ -22,42 +26,81 @@ __all__ = [
     "unload_ipython_extension",
 ]
 
+_SUBMODULE_ORDER = (
+    "litlib_solveit.config",
+    "litlib_solveit.transform",
+    "litlib_solveit.resolver",
+    "litlib_solveit.index",
+    "litlib_solveit.runtime",
+    "litlib_solveit.cli",
+)
+_RELOAD_ON_NEXT_LOAD = False
+
+
+def _reload_submodules() -> None:
+    """Reload internal submodules in dependency order so `%reload_ext` refreshes dataclasses cleanly."""
+    global LitlibConfig, LitlibRuntime, NotebookIndex, SearchHit, SearchResults
+    global ipython_input_transformer, load_config, save_config, transform_source, __version__
+
+    for mod_name in _SUBMODULE_ORDER:
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            importlib.reload(mod)
+
+    from litlib_solveit import config as _cfg
+    from litlib_solveit import index as _idx
+    from litlib_solveit import runtime as _rt
+    from litlib_solveit import transform as _tf
+
+    __version__ = _cfg.PACKAGE_VERSION
+    LitlibConfig, load_config, save_config = _cfg.LitlibConfig, _cfg.load_config, _cfg.save_config
+    NotebookIndex, SearchHit, SearchResults = _idx.NotebookIndex, _idx.SearchHit, _idx.SearchResults
+    LitlibRuntime = _rt.LitlibRuntime
+    ipython_input_transformer, transform_source = _tf.ipython_input_transformer, _tf.transform_source
+
 
 def load_ipython_extension(ip: Any) -> LitlibRuntime:
-    """Register `$` / `$!` / `$"..."` / `%return` transform, Mode A runtime, and `&litlib_*` AI tools."""
-    # `cleanup` transformers run before IPython rewrites `%return`/`%inputs` into `run_line_magic(...)`;
-    # avoid duplicate registration on `%reload_ext litlib_solveit`
-    if ipython_input_transformer not in ip.input_transformers_cleanup:
-        ip.input_transformers_cleanup.append(ipython_input_transformer)
+    """Register `$` / `$!` / `$"..."` / `%return` / `%revert` transform, Mode A runtime, and `&litlib_*` AI tools."""
+    global _RELOAD_ON_NEXT_LOAD
+    if _RELOAD_ON_NEXT_LOAD:
+        _RELOAD_ON_NEXT_LOAD = False
+        _reload_submodules()
+
+    # Remove any older copy of our transformer (e.g. after submodule reload) before registering the fresh one
+    for tfs in (getattr(ip, "input_transformers_cleanup", []), getattr(ip, "input_transformers_post", [])):
+        tfs[:] = [fn for fn in tfs if getattr(fn, "__name__", "") != "ipython_input_transformer"]
+    ip.input_transformers_cleanup.append(ipython_input_transformer)
 
     rt = LitlibRuntime(ip=ip)
     rt.register_post_run_hook()
     rt.register_pause_handler()
-    if hasattr(ip, 'register_magic_function') and ip.find_line_magic('return') is None:
+
+    if hasattr(ip, "register_magic_function") and ip.find_line_magic("return") is None:
         import ast
         from IPython.core.magic import no_var_expand
 
         @no_var_expand
-        def _return_magic(line):
-            src = ''.join(ipython_input_transformer([f'%return {line}\n']))
-            code = compile(src, '<litlib %return>', 'eval', flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        def _return_magic(line: str) -> Any:
+            src = "".join(ipython_input_transformer([f"%return {line}\n"]))
+            code = compile(src, "<litlib %return>", "eval", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
             return eval(code, ip.user_ns)
 
         rt._return_magic = _return_magic
-        ip.register_magic_function(_return_magic, 'line', 'return')
-    if hasattr(ip, 'register_magic_function') and ip.find_line_magic('revert') is None:
+        ip.register_magic_function(_return_magic, "line", "return")
+
+    if hasattr(ip, "register_magic_function") and ip.find_line_magic("revert") is None:
         import ast
         from IPython.core.magic import no_var_expand
 
         @no_var_expand
-        def _revert_magic(line):
+        def _revert_magic(line: str) -> Any:
             del line
-            src = ''.join(ipython_input_transformer(['%revert\n']))
-            code = compile(src, '<litlib %revert>', 'eval', flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+            src = "".join(ipython_input_transformer(["%revert\n"]))
+            code = compile(src, "<litlib %revert>", "eval", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
             return eval(code, ip.user_ns)
 
         rt._revert_magic = _revert_magic
-        ip.register_magic_function(_revert_magic, 'line', 'revert')
+        ip.register_magic_function(_revert_magic, "line", "revert")
 
     def litlib_search(query: str, prefix: str = "", top_k: int = 6) -> str:
         """Search reusable sub-notebooks under `notebooks/` by intent, name, or folder prefix."""
@@ -72,18 +115,30 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
     ip.user_ns["litlib_read"] = litlib_read
     # Re-snapshot baseline AFTER injecting our globals so strict Mode A isolation preserves them
     rt.snapshot_baseline_ns()
+
+    # Auto-sync managed CRAFT.ipynb cells on version upgrade; gently notify if workspace isn't initialized yet
+    try:
+        from litlib_solveit.cli import sync_craft_on_load
+
+        status = sync_craft_on_load(rt.root_dir, rt.config, version=__version__)
+        if status == "needs_init":
+            print("litlib_solveit: run `litlib init` in this folder to set up notebooks/, .litlib.toml, and CRAFT.ipynb.")
+    except Exception:
+        pass
+
     return rt
 
 
 def unload_ipython_extension(ip: Any) -> None:
-    for tfs in (ip.input_transformers_cleanup, ip.input_transformers_post):  # `post`: kernels loaded by older versions
-        if ipython_input_transformer in tfs:
-            tfs.remove(ipython_input_transformer)
+    global _RELOAD_ON_NEXT_LOAD
+    _RELOAD_ON_NEXT_LOAD = True
+    for tfs in (getattr(ip, "input_transformers_cleanup", []), getattr(ip, "input_transformers_post", [])):
+        tfs[:] = [fn for fn in tfs if getattr(fn, "__name__", "") != "ipython_input_transformer"]
     rt = ip.user_ns.pop("__litlib__", None)
-    if rt is not None and getattr(rt, '_return_magic', None) is not None and ip.find_line_magic('return') is rt._return_magic:
-        ip.magics_manager.magics['line'].pop('return')
-    if rt is not None and getattr(rt, '_revert_magic', None) is not None and ip.find_line_magic('revert') is rt._revert_magic:
-        ip.magics_manager.magics['line'].pop('revert')
+    if rt is not None and getattr(rt, "_return_magic", None) is not None and ip.find_line_magic("return") is rt._return_magic:
+        ip.magics_manager.magics["line"].pop("return", None)
+    if rt is not None and getattr(rt, "_revert_magic", None) is not None and ip.find_line_magic("revert") is rt._revert_magic:
+        ip.magics_manager.magics["line"].pop("revert", None)
     if isinstance(rt, LitlibRuntime):
         events = getattr(ip, "events", None)
         if events is not None and hasattr(events, "unregister"):

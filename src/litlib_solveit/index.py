@@ -24,6 +24,7 @@ from litlib_solveit.resolver import (
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+INDEX_SCHEMA_VERSION = 2
 
 
 def _subtokenize(text: str) -> list[str]:
@@ -246,6 +247,9 @@ class NotebookIndex:
             return
         try:
             raw = json.loads(self.index_file.read_text(encoding="utf-8"))
+            if raw.get("version") != INDEX_SCHEMA_VERSION:
+                self.entries = {}
+                return
             for k, v in (raw.get("entries") or {}).items():
                 self.entries[str(k)] = IndexedEntry.from_dict(v)
         except Exception:
@@ -253,7 +257,7 @@ class NotebookIndex:
 
     def _save_disk(self) -> None:
         self.index_file.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"version": 1, "entries": {k: v.to_dict() for k, v in sorted(self.entries.items())}}
+        payload = {"version": INDEX_SCHEMA_VERSION, "entries": {k: v.to_dict() for k, v in sorted(self.entries.items())}}
         self.index_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     def index_notebook(self, nb_path: Path, *, force: bool = False) -> IndexedEntry:

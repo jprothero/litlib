@@ -1,4 +1,4 @@
-"""CLI for `litlib_solveit`: `litlib init` (with `CRAFT.ipynb`), `litlib search`, `litlib index`."""
+"""CLI for `litlib_solveit`: `litlib init` (managed `CRAFT.ipynb` merge), `litlib search`, `litlib index`."""
 
 from __future__ import annotations
 
@@ -7,105 +7,239 @@ import json
 from pathlib import Path
 from typing import Any
 
-from litlib_solveit.config import LitlibConfig, save_config
+from nbformat import NotebookNode
+from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
+
+from litlib_solveit.config import CONFIG_FILENAME, PACKAGE_VERSION, LitlibConfig, load_config, save_config
 from litlib_solveit.index import NotebookIndex
-from litlib_solveit.resolver import messages_to_notebook, write_notebook
+from litlib_solveit.resolver import read_notebook, write_notebook
 
 
-def build_craft_notebook(cfg: LitlibConfig) -> Any:
-    """Create a SolveIt `CRAFT.ipynb` with opinionated (configurable) defaults."""
-    msgs: list[dict[str, Any]] = []
+def _is_managed_cell(cell: NotebookNode) -> bool:
+    meta = (cell.get("metadata") or {}).get("litlib_solveit") or {}
+    return bool(meta.get("managed"))
 
-    if cfg.autoreload:
-        msgs.append(
-            {
-                "msg_type": "code",
-                "content": "%load_ext autoreload\n%autoreload 2",
-                "skipped": 1,
-                "i_collapsed": 1,
-                "o_collapsed": 1,
-            }
+
+def _managed_role(cell: NotebookNode) -> str | None:
+    meta = (cell.get("metadata") or {}).get("litlib_solveit") or {}
+    return str(meta["role"]) if meta.get("managed") and meta.get("role") else None
+
+
+def _managed_version(cell: NotebookNode) -> str | None:
+    meta = (cell.get("metadata") or {}).get("litlib_solveit") or {}
+    return str(meta["version"]) if meta.get("managed") and meta.get("version") else None
+
+
+def _build_managed_craft_cells(
+    cfg: LitlibConfig,
+    *,
+    has_user_autoreload: bool = False,
+    has_user_pycachy: bool = False,
+    has_user_load_ext: bool = False,
+    version: str = PACKAGE_VERSION,
+) -> list[NotebookNode]:
+    """Build the 2 compact managed cells (`setup` code + `guide` note) for `CRAFT.ipynb`."""
+    setup_parts: list[str] = []
+    if cfg.autoreload and not has_user_autoreload:
+        setup_parts.append("%load_ext autoreload\n%autoreload 2")
+    if cfg.pycachy and not has_user_pycachy:
+        setup_parts.append(
+            "try:\n"
+            "    from cachy import enable_cachy\n"
+            "    enable_cachy()\n"
+            "except ImportError:\n"
+            "    pass"
         )
+    if not has_user_load_ext:
+        setup_parts.append("%load_ext litlib_solveit")
 
-    if cfg.pycachy:
-        msgs.append(
-            {
-                "msg_type": "code",
-                "content": (
-                    "try:\n"
-                    "    from cachy import enable_cachy\n"
-                    "    enable_cachy()\n"
-                    "except ImportError:\n"
-                    "    pass"
-                ),
-                "skipped": 1,
-                "i_collapsed": 1,
-                "o_collapsed": 1,
-            }
-        )
-
-    msgs.append(
-        {
+    cells: list[NotebookNode] = []
+    if setup_parts:
+        setup_cell = new_code_cell("\n\n".join(setup_parts))
+        setup_cell.metadata["solveit"] = {
             "msg_type": "code",
-            "content": "%load_ext litlib_solveit",
+            "exported": 0,
             "skipped": 1,
             "i_collapsed": 1,
             "o_collapsed": 1,
+            "heading_collapsed": 0,
+            "pinned": 0,
         }
+        setup_cell.metadata["litlib_solveit"] = {"managed": True, "role": "setup", "version": version}
+        cells.append(setup_cell)
+
+    guide_text = (
+        "### litlib_solveit conventions\n"
+        f"- Reusable sub-notebooks live under `{cfg.notebooks_dir}/`; folder path equals dotted `$` call name "
+        f"(e.g. `{cfg.notebooks_dir}/stats/zscore.ipynb` -> `$stats.zscore(xs)`).\n"
+        "- Calling `$name(...)` runs the compiled sub-notebook, or unfolds it inline if missing (or on error).\n"
+        "- Calling `$!name(...)` unfolds an existing sub-notebook inline with its full literate history for editing.\n"
+        "- Inside an inline frame, use `%return <expr>` to save, compile, index, and clean up; `%revert` undoes back to previous state.\n"
+        "- Mark core cells with SolveIt's Export flag (`#| export`) to exclude exploratory/test cells from compiled `$` calls.\n"
+        "- Use `&litlib_search` (and `&litlib_read` or `view_dlg`) to discover existing sub-notebooks before creating new ones."
+    )
+    guide_cell = new_markdown_cell(guide_text)
+    guide_cell.metadata["solveit"] = {
+        "msg_type": "note",
+        "exported": 0,
+        "skipped": 0,
+        "i_collapsed": 0,
+        "o_collapsed": 0,
+        "heading_collapsed": 0,
+        "pinned": 1,
+    }
+    guide_cell.metadata["litlib_solveit"] = {"managed": True, "role": "guide", "version": version}
+    cells.append(guide_cell)
+    return cells
+
+
+def build_craft_notebook(cfg: LitlibConfig, *, version: str = PACKAGE_VERSION) -> NotebookNode:
+    """Create a fresh SolveIt `CRAFT.ipynb` with managed cells."""
+    return new_notebook(
+        cells=_build_managed_craft_cells(cfg, version=version),
+        metadata={"litlib_solveit": {"version": 1, "package_version": version}},
     )
 
-    msgs.append(
-        {
-            "msg_type": "note",
-            "content": (
-                "### litlib_solveit conventions\n"
-                f"- Reusable sub-notebooks live under `{cfg.notebooks_dir}/`; folder path equals dotted `$` call name "
-                "(e.g. `notebooks/stats/zscore.ipynb` -> `$stats.zscore(xs)`).\n"
-                "- Calling `$name(...)` runs the compiled sub-notebook, or unfolds it inline if missing (or on error).\n"
-                "- Calling `$!name(...)` unfolds an existing sub-notebook inline with its full literate history for editing.\n"
-                "- Inside an inline frame, use `%return <expr>` to save, compile, index, and fold back; `%revert` undoes back to previous state.\n"
-                "- Mark core cells with SolveIt's Export flag (`#| export`) to exclude exploratory/test cells from compiled `$` calls.\n"
-                "- Use `&litlib_search` (and `&litlib_read` or `view_dlg`) to discover existing sub-notebooks before creating new ones."
-            ),
-            "pinned": 1,
-        }
-    )
 
-    return messages_to_notebook(msgs)
+def merge_craft_notebook(
+    craft_path: Path,
+    cfg: LitlibConfig,
+    *,
+    force_overwrite: bool = False,
+    remove_managed: bool = False,
+    version: str = PACKAGE_VERSION,
+) -> dict[str, Any]:
+    """Idempotently create, update, or remove ONLY `litlib_solveit` managed cells in `CRAFT.ipynb`.
+
+    User cells in an existing `CRAFT.ipynb` are always preserved untouched (unless `force_overwrite=True`).
+    """
+    if remove_managed:
+        if not craft_path.is_file():
+            return {"action": "none", "removed": 0}
+        nb = read_notebook(craft_path)
+        kept = [c for c in nb.cells if not _is_managed_cell(c)]
+        removed = len(nb.cells) - len(kept)
+        if removed:
+            nb.cells = kept
+            write_notebook(nb, craft_path)
+        return {"action": "removed", "removed": removed}
+
+    if force_overwrite or not craft_path.is_file():
+        nb = build_craft_notebook(cfg, version=version)
+        write_notebook(nb, craft_path)
+        return {"action": "created" if not force_overwrite else "overwritten", "managed_cells": len(nb.cells)}
+
+    nb = read_notebook(craft_path)
+    user_cells = [c for c in nb.cells if not _is_managed_cell(c)]
+    user_code_src = "\n".join(str(c.source or "") for c in user_cells if c.cell_type == "code")
+    new_managed = _build_managed_craft_cells(
+        cfg,
+        has_user_autoreload=("%autoreload" in user_code_src),
+        has_user_pycachy=("enable_cachy" in user_code_src),
+        has_user_load_ext=("litlib_solveit" in user_code_src),
+        version=version,
+    )
+    managed_by_role = {_managed_role(c): c for c in new_managed}
+
+    # Replace existing managed cells in-place; insert any missing managed cells (setup at top, guide at end)
+    had_managed = any(_is_managed_cell(c) for c in nb.cells)
+    updated_cells: list[NotebookNode] = []
+    seen_roles: set[str] = set()
+    for c in nb.cells:
+        role = _managed_role(c)
+        if role is not None:
+            if role in managed_by_role and role not in seen_roles:
+                updated_cells.append(managed_by_role[role])
+                seen_roles.add(role)
+            # Drop stale/obsolete managed cells (e.g. if user now manually loads everything)
+        else:
+            updated_cells.append(c)
+
+    if "setup" in managed_by_role and "setup" not in seen_roles:
+        updated_cells.insert(0, managed_by_role["setup"])
+    if "guide" in managed_by_role and "guide" not in seen_roles:
+        updated_cells.append(managed_by_role["guide"])
+
+    nb.cells = updated_cells
+    nb.metadata.setdefault("litlib_solveit", {})
+    nb.metadata["litlib_solveit"]["package_version"] = version
+    write_notebook(nb, craft_path)
+    return {
+        "action": "updated" if had_managed else "merged",
+        "user_cells_preserved": len(user_cells),
+        "managed_cells": len(new_managed),
+    }
+
+
+def sync_craft_on_load(root_dir: Path, cfg: LitlibConfig, *, version: str = PACKAGE_VERSION) -> str:
+    """Called quietly on `%load_ext litlib_solveit`.
+
+    - If workspace has managed `CRAFT.ipynb` cells from an older package version: auto-update ONLY
+      those managed cells in-place (preserving 100% of user cells) and return `"synced"`.
+    - If workspace has NOT run `litlib init` yet (no `.litlib.toml`): return `"needs_init"`.
+    - Otherwise: return `"ok"`.
+    """
+    cfg_file = root_dir / CONFIG_FILENAME
+    craft_path = root_dir / "CRAFT.ipynb"
+    if not cfg_file.is_file():
+        return "needs_init"
+    if not craft_path.is_file():
+        return "ok"
+    try:
+        nb = read_notebook(craft_path)
+    except Exception:
+        return "ok"
+    managed = [c for c in nb.cells if _is_managed_cell(c)]
+    if not managed:
+        return "ok"
+    if all(_managed_version(c) == version for c in managed):
+        return "ok"
+    merge_craft_notebook(craft_path, cfg, version=version)
+    return "synced"
 
 
 def init_workspace(
     target_dir: Path | str = ".",
     *,
-    notebooks_dir: str = "notebooks",
-    inputs_style: str = "meta",
-    on_return: str = "delete",
-    focus_mode: str = "off",
-    autoreload: bool = True,
-    pycachy: bool = True,
+    notebooks_dir: str | None = None,
+    inputs_style: str | None = None,
+    on_return: str | None = None,
+    focus_mode: str | None = None,
+    autoreload: bool | None = None,
+    pycachy: bool | None = None,
     force_craft: bool = False,
+    remove_craft: bool = False,
+    reset_config: bool = False,
 ) -> dict[str, Any]:
-    """Initialize a SolveIt workspace with `notebooks/`, `.litlib.toml`, and `CRAFT.ipynb`."""
+    """Initialize (or refresh) a SolveIt workspace with `notebooks/`, `.litlib.toml`, and managed `CRAFT.ipynb`."""
     root = Path(target_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
-    cfg = LitlibConfig(
-        notebooks_dir=notebooks_dir,
-        inputs_style=inputs_style,  # type: ignore[arg-type]
-        on_return=on_return,  # type: ignore[arg-type]
-        focus_mode=focus_mode,  # type: ignore[arg-type]
-        autoreload=autoreload,
-        pycachy=pycachy,
-    ).validate()
+
+    # Preserve existing `.litlib.toml` customizations unless explicitly overridden or `--reset-config` is passed
+    cfg = LitlibConfig() if (reset_config or not (root / CONFIG_FILENAME).is_file()) else load_config(root)
+    if notebooks_dir is not None:
+        cfg.notebooks_dir = notebooks_dir
+    if inputs_style is not None:
+        cfg.inputs_style = inputs_style  # type: ignore[assignment]
+    if on_return is not None:
+        cfg.on_return = on_return  # type: ignore[assignment]
+    if focus_mode is not None:
+        cfg.focus_mode = focus_mode  # type: ignore[assignment]
+    if autoreload is not None:
+        cfg.autoreload = autoreload
+    if pycachy is not None:
+        cfg.pycachy = pycachy
+    cfg.validate()
+
+    craft_path = root / "CRAFT.ipynb"
+    if remove_craft:
+        craft_res = merge_craft_notebook(craft_path, cfg, remove_managed=True)
+        return {"root": str(root), "craft_notebook": str(craft_path), "craft": craft_res}
 
     nb_dir = root / cfg.notebooks_dir
     nb_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = save_config(cfg, root)
-
-    craft_path = root / "CRAFT.ipynb"
-    craft_written = False
-    if force_craft or not craft_path.exists():
-        write_notebook(build_craft_notebook(cfg), craft_path)
-        craft_written = True
+    craft_res = merge_craft_notebook(craft_path, cfg, force_overwrite=force_craft)
 
     idx = NotebookIndex(root, notebooks_dir=cfg.notebooks_dir)
     n_indexed = idx.refresh()
@@ -114,7 +248,8 @@ def init_workspace(
         "notebooks_dir": str(nb_dir),
         "config": str(cfg_path),
         "craft_notebook": str(craft_path),
-        "craft_written": craft_written,
+        "craft_written": craft_res["action"] in ("created", "overwritten", "merged", "updated"),
+        "craft": craft_res,
         "indexed_notebooks": n_indexed,
         "settings": cfg.as_dict(),
     }
@@ -124,15 +259,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="litlib", description="Minimal literate sub-notebook composition for SolveIt.")
     sub = p.add_subparsers(dest="command", required=True)
 
-    p_init = sub.add_parser("init", help="Initialize notebooks/, .litlib.toml, and CRAFT.ipynb")
+    p_init = sub.add_parser("init", help="Initialize or refresh notebooks/, .litlib.toml, and managed CRAFT.ipynb cells")
     p_init.add_argument("dir", nargs="?", default=".", help="Target workspace directory (default: .)")
-    p_init.add_argument("--notebooks-dir", default="notebooks", help="Sub-notebook root folder (default: notebooks)")
-    p_init.add_argument("--inputs-style", choices=["meta", "comment", "magic"], default="meta")
-    p_init.add_argument("--on-return", choices=["delete", "collapse"], default="delete")
-    p_init.add_argument("--focus-mode", choices=["off", "skip", "collapse"], default="off")
+    p_init.add_argument("--notebooks-dir", default=None, help="Sub-notebook root folder (default: notebooks)")
+    p_init.add_argument("--inputs-style", choices=["meta", "comment", "magic"], default=None)
+    p_init.add_argument("--on-return", choices=["delete", "collapse"], default=None)
+    p_init.add_argument("--focus-mode", choices=["off", "skip", "collapse"], default=None)
     p_init.add_argument("--no-autoreload", action="store_true", help="Omit %autoreload 2 from CRAFT.ipynb")
     p_init.add_argument("--no-pycachy", action="store_true", help="Omit pycachy enable_cachy() from CRAFT.ipynb")
-    p_init.add_argument("--force-craft", action="store_true", help="Overwrite existing CRAFT.ipynb")
+    p_init.add_argument("--force-craft", action="store_true", help="Overwrite entire CRAFT.ipynb instead of merging managed cells")
+    p_init.add_argument("--remove-craft", action="store_true", help="Remove only litlib_solveit managed cells from CRAFT.ipynb")
+    p_init.add_argument("--reset-config", action="store_true", help="Reset .litlib.toml back to package defaults")
 
     p_search = sub.add_parser("search", help="Search sub-notebooks under notebooks/")
     p_search.add_argument("query", help="Search query")
@@ -156,16 +293,16 @@ def main(argv: list[str] | None = None) -> int:
             inputs_style=args.inputs_style,
             on_return=args.on_return,
             focus_mode=args.focus_mode,
-            autoreload=not args.no_autoreload,
-            pycachy=not args.no_pycachy,
+            autoreload=False if args.no_autoreload else None,
+            pycachy=False if args.no_pycachy else None,
             force_craft=bool(args.force_craft),
+            remove_craft=bool(args.remove_craft),
+            reset_config=bool(args.reset_config),
         )
         print(json.dumps(res, indent=2))
         return 0
 
     if args.command == "search":
-        from litlib_solveit.config import load_config
-
         cfg = load_config(args.dir)
         idx = NotebookIndex(args.dir, notebooks_dir=cfg.notebooks_dir)
         res = idx.search(args.query, prefix=args.prefix, top_k=args.top_k)
@@ -173,8 +310,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "index":
-        from litlib_solveit.config import load_config
-
         cfg = load_config(args.dir)
         idx = NotebookIndex(args.dir, notebooks_dir=cfg.notebooks_dir)
         n = idx.refresh(force=bool(args.force))

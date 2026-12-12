@@ -35,6 +35,7 @@ _SKIP_DIRS = frozenset(
 
 _EXPORT_DIRECTIVE = re.compile(r"^[ \t]*#\|?[ \t]*export(?:s|i)?\b")
 _FUTURE_OR_STAR_IMPORT = re.compile(r"^[ \t]*from[ \t]+(?:__future__[ \t]+import\b|\S+[ \t]+import[ \t]+\*)")
+COMPILER_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -291,7 +292,7 @@ def compile_notebook(
     call_name = call_name_from_path(nb_path, root_dir, notebooks_dir)
     rel_slug = call_name.replace(".", "/")
     py_path = Path(root_dir).resolve() / ".litlib_cache" / "compiled" / f"{rel_slug}.py"
-    hash_marker = f"# litlib-source-hash: {src_hash}"
+    hash_marker = f"# litlib-source-hash: v{COMPILER_VERSION}:{src_hash}"
 
     nb = nbformat.reads(raw_bytes.decode("utf-8"), as_version=4)
     parsed_in, ret_type = extract_notebook_signature(nb)

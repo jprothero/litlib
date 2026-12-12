@@ -817,4 +817,95 @@ def test_detect_workspace_root_prefers_local_project_over_jupygate_root(tmp_path
     assert detect_workspace_root() == proj.resolve()
 
 
+def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Existing `CRAFT.ipynb` merges managed cells safely, auto-syncs on upgrade, and removes cleanly."""
+    from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
+
+    from litlib_solveit.cli import merge_craft_notebook, sync_craft_on_load
+
+    # 1. Pre-existing user `CRAFT.ipynb` with custom note + custom `%autoreload 2` cell
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    craft = proj / "CRAFT.ipynb"
+    write_notebook(
+        new_notebook(
+            cells=[
+                new_markdown_cell("# My Team Notes\nDo not overwrite me!"),
+                new_code_cell("%load_ext autoreload\n%autoreload 2\nimport math"),
+            ]
+        ),
+        craft,
+    )
+
+    # Running `litlib init` merges managed cells WITHOUT overwriting user cells or duplicating `%autoreload`!
+    assert cli_main(["init", str(proj)]) == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["craft"]["action"] == "merged"
+    assert res["craft"]["user_cells_preserved"] == 2
+
+    nb = read_notebook(craft)
+    sources = [c.source for c in nb.cells]
+    assert any("Do not overwrite me!" in s for s in sources)
+    assert sum("%autoreload 2" in s for s in sources) == 1  # not duplicated!
+    assert any("%load_ext litlib_solveit" in s for s in sources)
+    assert any("litlib_solveit conventions" in s for s in sources)
+
+    # 2. Simulate an older package version (`0.1.0`) in managed cells -> `sync_craft_on_load` auto-updates ONLY managed cells!
+    for c in nb.cells:
+        if (c.metadata.get("litlib_solveit") or {}).get("managed"):
+            c.metadata["litlib_solveit"]["version"] = "0.1.0"
+            if c.metadata["litlib_solveit"]["role"] == "guide":
+                c.source = "OLD OUTDATED GUIDE"
+    write_notebook(nb, craft)
+
+    cfg = load_config(proj)
+    assert sync_craft_on_load(proj, cfg, version="0.2.0") == "synced"
+    nb_after = read_notebook(craft)
+    assert any("Do not overwrite me!" in c.source for c in nb_after.cells)
+    assert not any("OLD OUTDATED GUIDE" in c.source for c in nb_after.cells)
+    assert any("%revert" in c.source for c in nb_after.cells)
+    # Second call is a clean no-op
+    assert sync_craft_on_load(proj, cfg, version="0.2.0") == "ok"
+
+    # 3. `--remove-craft` removes ONLY managed cells, leaving both user cells untouched!
+    assert cli_main(["init", str(proj), "--remove-craft"]) == 0
+    rem = json.loads(capsys.readouterr().out)
+    assert rem["craft"]["removed"] == 2
+    nb_rem = read_notebook(craft)
+    assert len(nb_rem.cells) == 2
+    assert "Do not overwrite me!" in nb_rem.cells[0].source
+
+    # 4. Uninitialized directory prints 1-line `litlib init` tip on `%load_ext` without modifying files!
+    uninit = tmp_path / "fresh_dir"
+    uninit.mkdir()
+    monkeypatch.chdir(uninit)
+    monkeypatch.delenv("JUPYGATE_ROOT", raising=False)
+    monkeypatch.delenv("JUPYGATE_KERNEL_PATH", raising=False)
+    ip = MockIPython()
+    capsys.readouterr()
+    load_ipython_extension(ip)
+    tip = capsys.readouterr().out
+    assert "litlib init" in tip
+    assert not (uninit / "CRAFT.ipynb").exists()
+    unload_ipython_extension(ip)
+
+    # 5. Compiler version & index schema version auto-invalidate stale caches
+    nb_p = proj / "notebooks" / "ver_test.ipynb"
+    write_notebook(messages_to_notebook([{"msg_type": "code", "content": "%return 7"}]), nb_p)
+    comp1 = compile_notebook(nb_p, proj)
+    # Tamper compiled file to look like an unversioned v0.1 cache -> must auto-recompile!
+    comp1.py_path.write_text("# Auto-compiled\n# litlib-source-hash: old_v1\ndef _litlib_entry(*, __litlib__=None):\n    return 0\n", encoding="utf-8")
+    comp2 = compile_notebook(nb_p, proj)
+    assert load_compiled_entry(comp2)() == 7
+
+    idx = NotebookIndex(proj)
+    idx.refresh()
+    idx.index_file.write_text(json.dumps({"version": 1, "entries": {"stale": {"call_name": "stale", "rel_path": "x"}}}), encoding="utf-8")
+    idx2 = NotebookIndex(proj)
+    assert idx2.entries == {}  # old schema_version=1 ignored cleanly!
+
+
+
 

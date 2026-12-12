@@ -13,6 +13,7 @@ OnReturnAction = Literal["collapse", "delete"]
 FocusMode = Literal["off", "skip", "collapse"]
 
 CONFIG_FILENAME = ".litlib.toml"
+PACKAGE_VERSION = "0.2.0"
 
 
 @dataclass
