@@ -167,7 +167,7 @@ def _run_now(coro: Any) -> Any:
     except RuntimeError:
         return asyncio.run(coro)
     coro.close()
-    raise RuntimeError("litlib: an event loop is running; use the awaited top-level form (`%return`, `%litlib_abort`)")
+    raise RuntimeError("litlib: an event loop is running; use the awaited top-level form (`%return`, `%revert`)")
 
 
 class _LitlibCard:
@@ -379,6 +379,7 @@ class ActiveFrame:
     saved_ns: dict[str, Any] = field(default_factory=dict)
     hidden_above: list[dict[str, Any]] = field(default_factory=list)  # [{id, skipped, i_collapsed, o_collapsed}]
     inputs_bound: dict[str, Any] = field(default_factory=dict)
+    inputs_spec: str = ""
     replay_caller: bool = False
     direct_parent_return: bool = False
     explicit_edit: bool = False
@@ -394,6 +395,7 @@ class ActiveFrame:
             "assign_target": self.assign_target,
             "inserted_msgids": list(self.inserted_msgids),
             "hidden_above": list(self.hidden_above),
+            "inputs_spec": self.inputs_spec,
             "replay_caller": self.replay_caller,
             "direct_parent_return": self.direct_parent_return,
             "explicit_edit": self.explicit_edit,
@@ -857,10 +859,10 @@ class LitlibRuntime:
         focus_msgid: str | None = None
         if self.dh.available:
             status_tag = f"error: {error_summary}" if error_summary else ("editing" if is_edit else "new")
+            sig_disp = f"({inputs_spec})" if inputs_spec else "()"
             header_text = (
-                f"#### ↳ `${call_name}` ({status_tag})\n"
-                f"_Scoped inputs:_ `{', '.join(inputs_bound.keys()) or '(none)'}` · "
-                f"Finish with `%return <expr>` or cancel with `%litlib_abort`."
+                f"#### ↳ `${call_name}{sig_disp}` ({status_tag})\n"
+                f"Finish with `%return <expr>` or undo with `%revert`."
             )
             anchor = caller_msgid
             header_msgid = await self.dh.add_msg(
@@ -909,31 +911,36 @@ class LitlibRuntime:
                     anchor = mid
                 focus_msgid = first_body_mid or first_code_mid or header_msgid
             else:
-                # Fresh minimal scaffold: insert header -> inputs -> `%return`, then insert blank `body` LAST
-                # right after `inputs` so visual order is [header, inputs, body, %return] AND SolveIt's own
-                # last-added selection lands naturally on `body` instead of `%return`!
-                inputs_mid = await self.dh.add_msg(
-                    self._format_inputs_cell(inputs_spec),
-                    msg_type="code",
-                    msgid=header_msgid,
-                    position="after",
-                    meta={"litlib_frame": fid, "litlib_role": "inputs"},
-                )
+                # Fresh minimal scaffold:
+                # - `inputs_style="meta"` (default): 3 cells [header, body, %return] (inputs stored in notebook metadata)
+                # - `inputs_style="comment"|"magic"`: 4 cells [header, inputs, body, %return]
+                # Always insert blank `body` LAST so SolveIt's own last-added selection lands naturally on `body`!
+                after_anchor = header_msgid
+                if self.config.inputs_style in ("comment", "magic"):
+                    inputs_mid = await self.dh.add_msg(
+                        self._format_inputs_cell(inputs_spec),
+                        msg_type="code",
+                        msgid=header_msgid,
+                        position="after",
+                        meta={"litlib_frame": fid, "litlib_role": "inputs"},
+                    )
+                    inserted.append(inputs_mid)
+                    after_anchor = inputs_mid
                 ret_mid = await self.dh.add_msg(
                     "%return ",
                     msg_type="code",
-                    msgid=inputs_mid,
+                    msgid=after_anchor,
                     position="after",
                     meta={"litlib_frame": fid, "litlib_role": "return"},
                 )
                 body_mid = await self.dh.add_msg(
                     "",
                     msg_type="code",
-                    msgid=inputs_mid,
+                    msgid=after_anchor,
                     position="after",
                     meta={"litlib_frame": fid, "litlib_role": "body"},
                 )
-                inserted.extend([inputs_mid, body_mid, ret_mid])
+                inserted.extend([body_mid, ret_mid])
                 focus_msgid = body_mid
 
         frame = ActiveFrame(
@@ -947,6 +954,7 @@ class LitlibRuntime:
             saved_ns=saved_ns,
             hidden_above=hidden_above,
             inputs_bound=inputs_bound,
+            inputs_spec=inputs_spec,
             replay_caller=replay_caller,
             direct_parent_return=direct_parent_return,
             explicit_edit=explicit_edit,
@@ -970,14 +978,33 @@ class LitlibRuntime:
         return _LitlibCard(title, detail, tone=tone)
 
     # ------------------------------------------------------------------
-    # `%return` & `%litlib_abort`
+    # `%return` & `%revert`
     # ------------------------------------------------------------------
+
+    async def _aclear_caller_banner(self, caller_msgid: str | None, frame_id: str) -> None:
+        """Remove our transient `_LitlibCard` + `_LitlibPause` outputs from `caller_msgid`."""
+        if not (self.dh.available and caller_msgid and hasattr(self.dh._dh, "read_msgid")):
+            return
+        try:
+            msg = await self.dh._acall("read_msgid", caller_msgid, raw_outputs=True)
+            outputs = (msg or {}).get("output") or []
+            if isinstance(outputs, list):
+                for i, out in enumerate(outputs):
+                    if isinstance(out, dict) and out.get("metadata", {}).get("litlib_frame") == frame_id:
+                        end = i + 1
+                        if end < len(outputs) and isinstance(outputs[end], dict) and outputs[end].get("ename") == "_LitlibPause":
+                            end += 1
+                        await self.dh.update_msg(caller_msgid, output=json.dumps(outputs[:i] + outputs[end:]))
+                        break
+        except Exception:
+            pass
 
     async def _acollect_frame_slice(
         self,
         frame: ActiveFrame,
         *,
         return_msgid: str | None = None,
+        include_all_inserted: bool = False,
     ) -> tuple[list[dict[str, Any]], list[str]]:
         """Return `(content_messages_to_save, all_frame_msgids_including_header)`."""
         if not self.dh.available or not frame.header_msgid:
@@ -999,9 +1026,12 @@ class LitlibRuntime:
                 break
             if mid in frame.inserted_msgids:
                 end_idx = i
-            if mid == curr_mid and all_msgs[i].get("content", "").lstrip().startswith(("%return", "%litlib_abort")):
-                end_idx = i
-                break
+            if mid == curr_mid:
+                if include_all_inserted:
+                    end_idx = max(end_idx, i)
+                elif all_msgs[i].get("content", "").lstrip().startswith("%return"):
+                    end_idx = i
+                    break
 
         frame_msgs = all_msgs[start_idx : end_idx + 1]
         all_ids = [str(m.get("id") or "") for m in frame_msgs if m.get("id")]
@@ -1032,9 +1062,9 @@ class LitlibRuntime:
         eff_action = on_return or self.config.on_return
         to_save, all_frame_ids = await self._acollect_frame_slice(frame, return_msgid=_return_msgid)
 
-        # 1. Save full literate dialog to `notebooks/<call_name>.ipynb` & compile
+        # 1. Save full literate dialog to `notebooks/<call_name>.ipynb` (with inputs signature in metadata) & compile
         if to_save:
-            nb = messages_to_notebook(to_save)
+            nb = messages_to_notebook(to_save, inputs_spec=frame.inputs_spec)
             write_notebook(nb, frame.nb_path)
             compile_notebook(frame.nb_path, self.root_dir, notebooks_dir=self.config.notebooks_dir, force=True)
             self.index.index_notebook(frame.nb_path, force=True)
@@ -1047,23 +1077,8 @@ class LitlibRuntime:
 
         # 3. Fold (`collapse`) or remove (`delete`) builder cells cleanly AFTER `%return` finishes,
         #    then auto-resume multi-`$` / `%return $!child()` caller cells (or keep focus anchored cleanly on caller).
-        has_parent_frame = bool(self._frame_stack)
-
         async def _cleanup_ui() -> None:
-            if self.dh.available and frame.caller_msgid and hasattr(self.dh._dh, "read_msgid"):
-                try:
-                    msg = await self.dh._acall("read_msgid", frame.caller_msgid, raw_outputs=True)
-                    outputs = (msg or {}).get("output") or []
-                    if isinstance(outputs, list):
-                        for i, out in enumerate(outputs):
-                            if isinstance(out, dict) and out.get("metadata", {}).get("litlib_frame") == frame.frame_id:
-                                end = i + 1
-                                if end < len(outputs) and isinstance(outputs[end], dict) and outputs[end].get("ename") == "_LitlibPause":
-                                    end += 1
-                                await self.dh.update_msg(frame.caller_msgid, output=json.dumps(outputs[:i] + outputs[end:]))
-                                break
-                except Exception:
-                    pass
+            await self._aclear_caller_banner(frame.caller_msgid, frame.frame_id)
             if not self.dh.available or not all_frame_ids:
                 return
             if eff_action == "delete":
@@ -1106,17 +1121,25 @@ class LitlibRuntime:
             return value
         return _run_now(self.aemit(value, on_return=on_return, return_type=return_type))
 
-    async def aabort(self) -> _LitlibCard:
-        """Cancel an active Mode A frame (works in-memory AND after a kernel restart via checkpoint)."""
+    async def arevert(self) -> _LitlibCard:
+        """Undo an active Mode A frame back to its exact previous state (works in-memory AND after a kernel restart)."""
         if self._frame_stack:
             frame = self._frame_stack.pop()
-            _, all_ids = await self._acollect_frame_slice(frame)
+            _, all_ids = await self._acollect_frame_slice(frame, include_all_inserted=True)
             ids_to_del = all_ids or list(frame.inserted_msgids)
             self._pop_strict_ns(frame, bind_return=False)
             await self._arestore_focus_mode(frame.hidden_above)
             self._save_checkpoint()
-            await self._aschedule_post_run(lambda: self.dh.del_msgs(ids_to_del))
-            return _LitlibCard(f"↩ Aborted ${frame.call_name}", "Parent scope and dialog state restored.", tone="amber")
+
+            async def _cleanup_revert() -> None:
+                await self._aclear_caller_banner(frame.caller_msgid, frame.frame_id)
+                if ids_to_del:
+                    await self.dh.del_msgs(ids_to_del)
+                if frame.caller_msgid:
+                    await self.dh.focus_cell(frame.caller_msgid, edit=False)
+
+            await self._aschedule_post_run(_cleanup_revert)
+            return _LitlibCard(f"↩ Reverted ${frame.call_name}", "Parent scope and dialog state restored.", tone="amber")
 
         # Crash-recovery path: restore from disk checkpoint after a kernel restart
         cp = self._checkpoint_file()
@@ -1125,16 +1148,17 @@ class LitlibRuntime:
                 frames_data = json.loads(cp.read_text(encoding="utf-8"))
                 for rec in reversed(frames_data):
                     await self._arestore_focus_mode(rec.get("hidden_above") or [])
+                    await self._aclear_caller_banner(rec.get("caller_msgid"), str(rec.get("frame_id") or ""))
                     mids = list(rec.get("inserted_msgids") or [])
                     if mids:
                         await self.dh.del_msgs(mids)
                 cp.unlink(missing_ok=True)
-                return _LitlibCard("↩ Recovered from checkpoint", "Restored hidden messages and cleared frame.", tone="amber")
+                return _LitlibCard("↩ Reverted from checkpoint", "Restored hidden messages and cleared frame.", tone="amber")
             except Exception as exc:
-                return _LitlibCard("Checkpoint recovery failed", str(exc), tone="rose")
+                return _LitlibCard("Checkpoint revert failed", str(exc), tone="rose")
 
         return _LitlibCard("No active litlib frame", tone="amber")
 
-    def abort(self) -> _LitlibCard:
-        """Sync `%litlib_abort` for non-top-level code; top-level cells await `aabort()`."""
-        return _run_now(self.aabort())
+    def revert(self) -> _LitlibCard:
+        """Sync `%revert` for non-top-level code; top-level cells await `arevert()`."""
+        return _run_now(self.arevert())

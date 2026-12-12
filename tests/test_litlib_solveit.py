@@ -270,7 +270,7 @@ def test_transform_calls_edits_search_inputs_return_and_safety() -> None:
     assert transform_source("%%inputs\nx: int = 1\ny: str = 'hi'\n") == "__litlib__.inputs(\"x: int = 1, y: str = 'hi'\")\n"
     assert transform_source("%return out -> list[int]\n") == "__litlib__.emit(out, return_type='list[int]')\n"
     assert transform_source("%return --delete out\n") == "__litlib__.emit(out, on_return='delete')\n"
-    assert transform_source("%litlib_abort\n") == "__litlib__.abort()\n"
+    assert transform_source("%revert\n") == "__litlib__.revert()\n"
     assert (
         transform_source("%litlib_config focus_mode=skip on_return=delete save=true\n")
         == "__litlib__.configure(focus_mode='skip', on_return='delete', save=True)\n"
@@ -421,11 +421,11 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     with pytest.raises(NameError):
         ip.run_cell("parent_secret + 1")
 
-    # Unfolded cells: header note + `# inputs: raw` + blank body + `%return `
-    assert len(dh.msgs) == 3 + 4
-    header_m, inputs_m, body_m, ret_m = dh.msgs[3:7]
-    assert header_m["msg_type"] == "note" and "$clean_pos" in header_m["content"]
-    assert inputs_m["content"] == "# inputs: raw"
+    # Unfolded cells (default `inputs_style="meta"`): 3 clean cells — header note + blank body + `%return `
+    assert len(dh.msgs) == 3 + 3
+    header_m, body_m, ret_m = dh.msgs[3:6]
+    assert header_m["msg_type"] == "note" and "$clean_pos(raw)" in header_m["content"]
+    assert body_m["content"] == "" and ret_m["content"] == "%return "
 
     # Author inline: add a SolveIt AI prompt + exploratory check + exported implementation
     m_prompt = dh.add_msg("Filter positives cleanly", msg_type="prompt", msgid=body_m["id"], output="Use a list comp.")
@@ -516,7 +516,7 @@ def test_mode_a_auto_unfold_on_error_including_nested_calls(tmp_path: Path) -> N
     assert any("ZeroDivisionError" in m["content"] and "$inner" in m["content"] for m in dh.msgs)
 
 
-def test_focus_mode_and_crash_recovery_abort(tmp_path: Path) -> None:
+def test_focus_mode_and_crash_recovery_revert(tmp_path: Path) -> None:
     ip, dh, rt = _setup_mock_solveit(tmp_path, focus_mode="collapse")
 
     m_above = dh.add_msg("Old context", msg_type="note")
@@ -528,10 +528,24 @@ def test_focus_mode_and_crash_recovery_abort(tmp_path: Path) -> None:
     assert dh.read_msg(id=m_above)["skipped"] == 1  # type: ignore[index]
     assert dh.read_msg(id=m_above)["i_collapsed"] == 1  # type: ignore[index]
     assert dh.read_msg(id=m_call)["skipped"] == 0  # type: ignore[index]
+    assert len(dh.msgs) == 2 + 3  # caller + above + [header, body, %return]
 
-    # Simulate kernel restart (wipe in-memory stack!) -> `%litlib_abort` recovers from disk checkpoint!
+    # 1. Running `%revert` from the middle `body` cell (ABOVE `%return`) must delete ALL frame cells including `%return`!
+    body_m = dh.msgs[3]
+    dh.update_msg(body_m["id"], content="%revert")
+    dh.current_id = body_m["id"]
+    ip.run_cell("%revert")
+    assert len(rt._frame_stack) == 0
+    assert len(dh.msgs) == 2  # header, body (%revert), AND %return ALL removed!
+    assert dh.read_msg(id=m_above)["skipped"] == 0  # type: ignore[index]
+    assert dh.read_msg(id=m_above)["i_collapsed"] == 0  # type: ignore[index]
+
+    # 2. Simulate kernel restart (wipe in-memory stack!) -> `%revert` recovers cleanly from disk checkpoint!
+    dh.current_id = m_call
+    ip.run_cell("$step_x(42)")
+    assert len(dh.msgs) == 5
     rt._frame_stack.clear()
-    ip.run_cell("%litlib_abort")
+    ip.run_cell("%revert")
 
     assert dh.read_msg(id=m_above)["skipped"] == 0  # type: ignore[index]
     assert dh.read_msg(id=m_above)["i_collapsed"] == 0  # type: ignore[index]
@@ -602,7 +616,7 @@ def test_async_dialoghelper_bridge_unwraps_via_run_sync(tmp_path: Path) -> None:
     inner.current_id = m_call
     ip.run_cell("y = $double(21)")
     assert ip.user_ns["arg0"] == 21
-    assert len(inner.msgs) == 5
+    assert len(inner.msgs) == 4  # caller + [header, body, %return] (meta inputs!)
 
     ret_m = inner.msgs[-1]
     inner.update_msg(ret_m["id"], content="%return arg0 * 2")
@@ -630,20 +644,23 @@ def test_default_delete_body_focus_and_multi_dollar_pause_auto_resume(tmp_path: 
     assert rt._frame_stack[0].call_name == "step1"
     assert rt._frame_stack[0].replay_caller is True
 
-    # Visual order is [caller, header, inputs, body, %return], AND `body` was added LAST + focused in edit mode!
-    assert len(dh.msgs) == 5
-    header_m, inputs_m, body_m, ret_m = dh.msgs[1], dh.msgs[2], dh.msgs[3], dh.msgs[4]
-    assert inputs_m["content"] == "# inputs: x"
+    # Visual order is [caller, header, body, %return] (3 builder cells with meta inputs!),
+    # AND `body` was added LAST + focused in edit mode!
+    assert len(dh.msgs) == 4
+    header_m, body_m, ret_m = dh.msgs[1], dh.msgs[2], dh.msgs[3]
+    assert "$step1(x)" in header_m["content"]
     assert body_m["content"] == ""
     assert ret_m["content"] == "%return "
     assert dh.last_added_id == body_m["id"]
     assert dh.browser_scripts and json.dumps(body_m["id"]) in dh.browser_scripts[-1]
     assert "const wantEdit = true;" in dh.browser_scripts[-1]
 
-    # Finish `$step1`: default `on_return='delete'` removes all 4 builder cells AND auto-resumes `m_call` via `run_cells`!
+    # Finish `$step1`: default `on_return='delete'` removes all 3 builder cells, stores `inputs="x"` in metadata,
+    # AND auto-resumes `m_call` via `run_cells`!
     dh.update_msg(ret_m["id"], content="%return x + 10")
     dh.current_id = ret_m["id"]
     assert ip.run_cell("%return x + 10") == 15
+    assert read_notebook(tmp_path / "notebooks" / "step1.ipynb").metadata["litlib_solveit"]["inputs"] == "x"
     assert len(dh.msgs) == 1  # builder cells deleted cleanly!
     assert dh.run_cells_calls == [[m_call]]
 
@@ -784,7 +801,7 @@ def test_edit_updates_mismatched_inputs_and_preserves_matching_defaults(tmp_path
     ip.run_cell("$!step_def(5)")
     assert dh.msgs[-2]["content"] == "# inputs: a: int, b: int = 10"
     assert ip.user_ns["a"] == 5 and ip.user_ns["b"] == 10
-    ip.run_cell("%litlib_abort")
+    ip.run_cell("%revert")
 
 
 

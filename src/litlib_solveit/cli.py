@@ -63,7 +63,7 @@ def build_craft_notebook(cfg: LitlibConfig) -> Any:
                 "(e.g. `notebooks/stats/zscore.ipynb` -> `$stats.zscore(xs)`).\n"
                 "- Calling `$name(...)` runs the compiled sub-notebook, or unfolds it inline if missing (or on error).\n"
                 "- Calling `$!name(...)` unfolds an existing sub-notebook inline with its full literate history for editing.\n"
-                "- Inside an inline frame, use `%return <expr>` to save, compile, index, and fold back; `%litlib_abort` cancels.\n"
+                "- Inside an inline frame, use `%return <expr>` to save, compile, index, and fold back; `%revert` undoes back to previous state.\n"
                 "- Mark core cells with SolveIt's Export flag (`#| export`) to exclude exploratory/test cells from compiled `$` calls.\n"
                 "- Use `&litlib_search` (and `&litlib_read` or `view_dlg`) to discover existing sub-notebooks before creating new ones."
             ),
@@ -78,7 +78,7 @@ def init_workspace(
     target_dir: Path | str = ".",
     *,
     notebooks_dir: str = "notebooks",
-    inputs_style: str = "comment",
+    inputs_style: str = "meta",
     on_return: str = "delete",
     focus_mode: str = "off",
     autoreload: bool = True,
@@ -127,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser("init", help="Initialize notebooks/, .litlib.toml, and CRAFT.ipynb")
     p_init.add_argument("dir", nargs="?", default=".", help="Target workspace directory (default: .)")
     p_init.add_argument("--notebooks-dir", default="notebooks", help="Sub-notebook root folder (default: notebooks)")
-    p_init.add_argument("--inputs-style", choices=["comment", "magic"], default="comment")
+    p_init.add_argument("--inputs-style", choices=["meta", "comment", "magic"], default="meta")
     p_init.add_argument("--on-return", choices=["delete", "collapse"], default="delete")
     p_init.add_argument("--focus-mode", choices=["off", "skip", "collapse"], default="off")
     p_init.add_argument("--no-autoreload", action="store_true", help="Omit %autoreload 2 from CRAFT.ipynb")

@@ -6,11 +6,11 @@ Rewrites exactly four literate constructs in Python code cells:
 - `$"query"` / `$A."query"`       -> `__litlib__.search('query', prefix='A')`
 - `%inputs ...` / `%%inputs`      -> `__litlib__.inputs(...)`
 - `%return [--collapse|--delete] expr [-> Type]` -> `__litlib__.emit(expr, ...)`
-- `%litlib_abort` / `%litlib_config ...`
+- `%revert` / `%litlib_config ...`
 
 Pure `# inputs: x, y` comments are left untouched as valid Python and parsed statically
 by `parse_inputs_cell()` when compiling or binding a sub-notebook.
-The IPython entry point additionally awaits top-level calls (`acall`/`aemit`/`aabort`/`asearch`).
+The IPython entry point additionally awaits top-level calls (`acall`/`aemit`/`arevert`/`asearch`).
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ _SIMPLE_ASSIGN = re.compile(r"^(?P<indent>[ \t]*)(?P<target>[A-Za-z_][A-Za-z0-9_
 _COMMENT_INPUTS = re.compile(r"^[ \t]*#[ \t]*inputs[ \t]*:[ \t]*(?P<spec>.+?)[ \t]*$", re.IGNORECASE)
 _MAGIC_INPUTS = re.compile(r"^[ \t]*%inputs(?:[ \t]+(?P<spec>.*))?$")
 _MAGIC_RETURN = re.compile(r"^[ \t]*%return(?:[ \t]+(?P<rest>.*))?$")
-_MAGIC_ABORT = re.compile(r"^[ \t]*%litlib_abort[ \t]*$")
+_MAGIC_REVERT = re.compile(r"^[ \t]*%revert[ \t]*$")
 _MAGIC_CONFIG = re.compile(r"^[ \t]*%litlib_config(?:[ \t]+(?P<rest>.*))?$")
 
 
@@ -421,9 +421,9 @@ def transform_source(source: str, *, strip_edit: bool = False) -> str:
             out_lines.append(f"{indent}__litlib__.emit({expr_rw}{extra}){nl}")
             continue
 
-        # `%litlib_abort`
-        if _MAGIC_ABORT.match(body):
-            out_lines.append(f"{indent}__litlib__.abort(){nl}")
+        # `%revert`
+        if _MAGIC_REVERT.match(body):
+            out_lines.append(f"{indent}__litlib__.revert(){nl}")
             continue
 
         # `%litlib_config ...`
@@ -453,12 +453,12 @@ def transform_source(source: str, *, strip_edit: bool = False) -> str:
     return "".join(out_lines)
 
 
-_ASYNC_NAMES = {"call": "acall", "emit": "aemit", "abort": "aabort", "search": "asearch"}
+_ASYNC_NAMES = {"call": "acall", "emit": "aemit", "revert": "arevert", "search": "asearch"}
 _SYNC_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _await_top_level(code: str) -> str:
-    """Rewrite top-level `__litlib__.call/emit/abort/search(...)` into `(await __litlib__.acall/...(...))`.
+    """Rewrite top-level `__litlib__.call/emit/revert/search(...)` into `(await __litlib__.acall/...(...))`.
 
     Calls inside `def`, `lambda`, `class` bodies and comprehensions stay synchronous (`await` is invalid there).
     Unparseable code is returned unchanged so Python reports the user's own `SyntaxError`.

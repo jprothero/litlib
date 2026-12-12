@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-InputsStyle = Literal["comment", "magic"]
+InputsStyle = Literal["meta", "comment", "magic"]
 OnReturnAction = Literal["collapse", "delete"]
 FocusMode = Literal["off", "skip", "collapse"]
 
@@ -20,15 +20,15 @@ class LitlibConfig:
     """User-configurable settings stored in `.litlib.toml` and tunable live via `%litlib_config`."""
 
     notebooks_dir: str = "notebooks"
-    inputs_style: InputsStyle = "comment"
+    inputs_style: InputsStyle = "meta"
     on_return: OnReturnAction = "delete"
     focus_mode: FocusMode = "off"
     autoreload: bool = True
     pycachy: bool = True
 
     def validate(self) -> LitlibConfig:
-        if self.inputs_style not in ("comment", "magic"):
-            raise ValueError(f"inputs_style must be 'comment' or 'magic', got {self.inputs_style!r}")
+        if self.inputs_style not in ("meta", "comment", "magic"):
+            raise ValueError(f"inputs_style must be 'meta', 'comment', or 'magic', got {self.inputs_style!r}")
         if self.on_return not in ("collapse", "delete"):
             raise ValueError(f"on_return must be 'collapse' or 'delete', got {self.on_return!r}")
         if self.focus_mode not in ("off", "skip", "collapse"):
@@ -41,7 +41,7 @@ class LitlibConfig:
         return (
             "# litlib_solveit workspace configuration\n"
             f'notebooks_dir = "{self.notebooks_dir}"\n'
-            f'inputs_style = "{self.inputs_style}"  # "comment" (# inputs: x, y) or "magic" (%inputs x, y)\n'
+            f'inputs_style = "{self.inputs_style}"  # "meta" (stored in notebook metadata), "comment", or "magic"\n'
             f'on_return = "{self.on_return}"        # "delete" (clean parent) or "collapse" (fold + skip in parent)\n'
             f'focus_mode = "{self.focus_mode}"           # "off" (SolveIt default), "skip", or "collapse"\n'
             f"autoreload = {'true' if self.autoreload else 'false'}\n"

@@ -15,7 +15,7 @@ import nbformat
 from nbformat import NotebookNode
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
-from litlib_solveit.transform import ParsedInputs, parse_inputs_cell, parse_return_line, transform_source
+from litlib_solveit.transform import ParsedInputs, parse_inputs_cell, parse_inputs_spec, parse_return_line, transform_source
 
 _SKIP_DIRS = frozenset(
     {
@@ -173,7 +173,7 @@ def _cell_is_exported(cell: NotebookNode) -> bool:
     return False
 
 
-def messages_to_notebook(messages: list[dict[str, Any]]) -> NotebookNode:
+def messages_to_notebook(messages: list[dict[str, Any]], *, inputs_spec: str | None = None) -> NotebookNode:
     """Convert SolveIt `dialoghelper` message dicts into a lossless standard `.ipynb` notebook."""
     cells: list[NotebookNode] = []
     for m in messages:
@@ -200,7 +200,10 @@ def messages_to_notebook(messages: list[dict[str, Any]]) -> NotebookNode:
             cell = new_markdown_cell(content)
         cell.metadata["solveit"] = si_meta
         cells.append(cell)
-    return new_notebook(cells=cells, metadata={"litlib_solveit": {"version": 1}})
+    nb_meta: dict[str, Any] = {"version": 1}
+    if inputs_spec is not None:
+        nb_meta["inputs"] = inputs_spec
+    return new_notebook(cells=cells, metadata={"litlib_solveit": nb_meta})
 
 
 def notebook_to_messages(nb: NotebookNode) -> list[dict[str, Any]]:
@@ -248,7 +251,7 @@ def write_notebook(nb: NotebookNode, nb_path: Path) -> Path:
 
 
 def extract_notebook_signature(nb: NotebookNode) -> tuple[ParsedInputs | None, str | None]:
-    """Return `(ParsedInputs | None, return_type | None)` from a notebook."""
+    """Return `(ParsedInputs | None, return_type | None)` from an explicit inputs cell or notebook metadata."""
     parsed_in: ParsedInputs | None = None
     ret_type: str | None = None
     for cell in nb.cells:
@@ -262,6 +265,10 @@ def extract_notebook_signature(nb: NotebookNode) -> tuple[ParsedInputs | None, s
             rt = parse_return_line(ln)
             if rt is not None:
                 ret_type = rt.return_type
+    if parsed_in is None:
+        meta = (nb.get("metadata") or {}).get("litlib_solveit") or {}
+        if "inputs" in meta and meta["inputs"] is not None:
+            parsed_in = parse_inputs_spec(str(meta["inputs"]), style="meta")
     return parsed_in, ret_type
 
 

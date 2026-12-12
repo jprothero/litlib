@@ -28,7 +28,7 @@ litlib init .
 | File | Role |
 |---|---|
 | `src/litlib_solveit/config.py` | `.litlib.toml` loader/saver + `JUPYGATE_ROOT` detection. |
-| `src/litlib_solveit/transform.py` | `input_transformers_post`: `$foo(...)`, `$!foo(...)`, `$"query"` / `$prefix."query"`, `# inputs:` / `%inputs` / `%%inputs`, `%return`, `%litlib_abort`, `%litlib_config`. |
+| `src/litlib_solveit/transform.py` | `input_transformers_post`: `$foo(...)`, `$!foo(...)`, `$"query"` / `$prefix."query"`, `# inputs:` / `%inputs` / `%%inputs`, `%return`, `%revert`, `%litlib_config`. |
 | `src/litlib_solveit/resolver.py` | `notebooks/` resolver, lossless `.ipynb` ↔ SolveIt message codec (`metadata["solveit"]`), and nbdev-style compiler (`.litlib_cache/compiled/`). |
 | `src/litlib_solveit/index.py` | Weighted BM25 + subtoken late-interaction MaxSim (zero deps) over `notebooks/**/*.ipynb` + HTML search card + `litlib_search` & `litlib_read`. |
 | `src/litlib_solveit/runtime.py` | `DialogHelperBridge` + `LitlibRuntime`: compiled execution, auto-unfold on error, strict in-place `ip.user_ns` frame stack, `post_run_cell` fold/delete, crash checkpoint. |
@@ -90,11 +90,13 @@ Remember to test these 3 configurable switches live in SolveIt and update `.litl
    ```
    Compare whether you prefer a spotless parent dialog (`delete`) or a collapsed audit trail (`collapse`).
 
-2. **`inputs_style`: `"comment"` (default) vs `"magic"`**
+2. **`inputs_style`: `"meta"` (default) vs `"comment"` vs `"magic"`**
    ```python
-   %litlib_config inputs_style=comment  # scaffolds `# inputs: x, y` (pure Python comment)
-   %litlib_config inputs_style=magic    # scaffolds `%inputs x, y` (supports default rebinding on re-run)
+   %litlib_config inputs_style=meta     # default: 3 cells (header, body, %return); inputs stored in notebook metadata
+   %litlib_config inputs_style=comment  # 4 cells: adds `# inputs: x, y`
+   %litlib_config inputs_style=magic    # 4 cells: adds `%inputs x, y`
    ```
+   *(Even with `inputs_style=meta`, you can manually add `# inputs: x: int = 1` in cell 0 anytime you want explicit defaults or type annotations.)*
 
 3. **`focus_mode`: `"off"` (default) vs `"skip"` vs `"collapse"`**
    ```python
@@ -102,7 +104,7 @@ Remember to test these 3 configurable switches live in SolveIt and update `.litl
    %litlib_config focus_mode=skip      # hides messages above `$call` from AI (`skipped=1`)
    %litlib_config focus_mode=collapse  # hides AND collapses messages above `$call`
    ```
-   *(All three keep the `$call` cell itself visible as scaffolding context, and `%litlib_abort` restores everything even after a kernel restart!)*
+   *(All three keep the `$call` cell itself visible as scaffolding context, and `%revert` restores everything even after a kernel restart!)*
 
 4. **nbdev-style `exported=1` separation:**
    - Try building a sub-notebook with exploratory cells + `assert` checks, then toggle SolveIt's **Export** flag (or add `#| export`) only on the core implementation cell(s) before running `%return`.
