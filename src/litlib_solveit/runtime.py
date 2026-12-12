@@ -347,6 +347,8 @@ class ActiveFrame:
     hidden_above: list[dict[str, Any]] = field(default_factory=list)  # [{id, skipped, i_collapsed, o_collapsed}]
     inputs_bound: dict[str, Any] = field(default_factory=dict)
     replay_caller: bool = False
+    explicit_edit: bool = False
+    raw_call_name: str = ""
 
     def to_checkpoint(self) -> dict[str, Any]:
         return {
@@ -359,6 +361,8 @@ class ActiveFrame:
             "inserted_msgids": list(self.inserted_msgids),
             "hidden_above": list(self.hidden_above),
             "replay_caller": self.replay_caller,
+            "explicit_edit": self.explicit_edit,
+            "raw_call_name": self.raw_call_name,
         }
 
 
@@ -385,6 +389,9 @@ class LitlibRuntime:
         self._post_run_registered: bool = False
         self._pause_exc_registered: bool = False
         self._post_task: Any = None
+        # One-shot return memo for auto-replayed caller cells (`(caller_msgid, call_name) -> return_value`)
+        # so replaying `%return $!step2()` or `a = $!step1()\nb = $step2(a)` returns the just-emitted value without looping.
+        self._replay_return_values: dict[tuple[str, str], Any] = {}
         if self.ip is not None:
             self.snapshot_baseline_ns()
 
@@ -627,6 +634,16 @@ class LitlibRuntime:
         **kwargs: Any,
     ) -> Any:
         """Top-level `$name(...)`: run `call()`, unfolding Mode A inline on the kernel's own loop when it must."""
+        if self._replay_return_values and self.dh.available:
+            _, resolved_name = resolve_notebook_path(
+                name,
+                self.root_dir,
+                notebooks_dir=self.config.notebooks_dir,
+                current_dialog=self._current_dialog_path(),
+            )
+            curr_mid = await self.dh.current_msgid()
+            if curr_mid and (curr_mid, resolved_name) in self._replay_return_values:
+                return self._replay_return_values.pop((curr_mid, resolved_name))
         try:
             return self.call(name, *args, _edit=_edit, _assign=_assign, _arg_names=_arg_names, _focus=_focus, **kwargs)
         except _LitlibPendingUnfold as p:
@@ -645,6 +662,7 @@ class LitlibRuntime:
                 error_summary=err,
                 force_replay=not p.top,
                 explicit_edit=_edit,
+                raw_call_name=name,
             )
             if not p.top:
                 card = _LitlibCard(
@@ -750,6 +768,7 @@ class LitlibRuntime:
         error_summary: str | None = None,
         force_replay: bool = False,
         explicit_edit: bool = False,
+        raw_call_name: str = "",
     ) -> _LitlibCard:
         existing_nb = read_notebook(nb_path) if is_edit and nb_path.is_file() else None
         existing_inputs, _ = extract_notebook_signature(existing_nb) if existing_nb is not None else (None, None)
@@ -766,7 +785,9 @@ class LitlibRuntime:
                     caller_source = str(cmsg.get("content") or "")
             except Exception:
                 pass
-        replay_caller = not explicit_edit and (force_replay or _needs_caller_replay(caller_source))
+        # `_needs_caller_replay` already returns False for standalone `$!foo()` / `res = $!foo()`,
+        # while returning True for `%return $!step2()` or `a = $!step1()\nb = $step2(a)`!
+        replay_caller = force_replay or _needs_caller_replay(caller_source)
         # When caller will be replayed cleanly after `%return`, don't double-bind `_assign` prematurely
         eff_assign = None if replay_caller else assign_target
 
@@ -863,6 +884,8 @@ class LitlibRuntime:
             hidden_above=hidden_above,
             inputs_bound=inputs_bound,
             replay_caller=replay_caller,
+            explicit_edit=explicit_edit,
+            raw_call_name=raw_call_name or call_name,
         )
         self._frame_stack.append(frame)
         self._save_checkpoint()
@@ -952,17 +975,24 @@ class LitlibRuntime:
         self._save_checkpoint()
 
         # 3. Fold (`collapse`) or remove (`delete`) builder cells cleanly AFTER `%return` finishes,
-        #    then auto-resume multi-`$` caller cells (or keep focus anchored cleanly on caller).
+        #    then auto-resume multi-`$` / `%return $!child()` caller cells (or keep focus anchored cleanly on caller).
+        has_parent_frame = bool(self._frame_stack)
+
         async def _cleanup_ui() -> None:
-            if self.dh.available and frame.caller_msgid:
-                msg = await self.dh._acall("read_msgid", frame.caller_msgid, raw_outputs=True)
-                outputs = (msg or {}).get("output") or []
-                for i, out in enumerate(outputs):
-                    if out.get("metadata", {}).get("litlib_frame") != frame.frame_id: continue
-                    end = i + 1
-                    if end < len(outputs) and outputs[end].get("ename") == "_LitlibPause": end += 1
-                    await self.dh.update_msg(frame.caller_msgid, output=json.dumps(outputs[:i] + outputs[end:]))
-                    break
+            if self.dh.available and frame.caller_msgid and hasattr(self.dh._dh, "read_msgid"):
+                try:
+                    msg = await self.dh._acall("read_msgid", frame.caller_msgid, raw_outputs=True)
+                    outputs = (msg or {}).get("output") or []
+                    if isinstance(outputs, list):
+                        for i, out in enumerate(outputs):
+                            if isinstance(out, dict) and out.get("metadata", {}).get("litlib_frame") == frame.frame_id:
+                                end = i + 1
+                                if end < len(outputs) and isinstance(outputs[end], dict) and outputs[end].get("ename") == "_LitlibPause":
+                                    end += 1
+                                await self.dh.update_msg(frame.caller_msgid, output=json.dumps(outputs[:i] + outputs[end:]))
+                                break
+                except Exception:
+                    pass
             if not self.dh.available or not all_frame_ids:
                 return
             if eff_action == "delete":
@@ -984,6 +1014,21 @@ class LitlibRuntime:
                     await self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
 
             if frame.replay_caller and frame.caller_msgid:
+                # If returning from an explicit `$!child` inside a parent frame (e.g. `%return $!step2()` inside `$!step1()`),
+                # drop the one-shot `!` from the parent cell so saving `step1.ipynb` stores clean `$step2()`.
+                if frame.explicit_edit and has_parent_frame:
+                    try:
+                        cmsg = await self.dh._acall("read_msg", n=0, relative=True, id=frame.caller_msgid)
+                        old_src = str((cmsg or {}).get("content") or "")
+                        names_to_clean = dict.fromkeys(n for n in (frame.raw_call_name, frame.call_name) if n)
+                        new_src = old_src
+                        for nm in names_to_clean:
+                            new_src = re.sub(rf"\$!({re.escape(nm)})(?=[ \t]*\()", r"$\1", new_src)
+                        if new_src != old_src:
+                            await self.dh.update_msg(frame.caller_msgid, content=new_src)
+                    except Exception:
+                        pass
+                self._replay_return_values[(frame.caller_msgid, frame.call_name)] = value
                 await self.dh.run_cells(frame.caller_msgid)
             elif eff_action == "delete" and frame.caller_msgid:
                 await self.dh.focus_cell(frame.caller_msgid, edit=False)

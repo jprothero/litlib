@@ -138,6 +138,9 @@ class MockDialogHelper:
             return None
         return dict(self.msgs[-1])
 
+    def read_msgid(self, id: str, **_kw: Any) -> dict[str, Any] | None:
+        return self.read_msg(id=id)
+
     def find_msgs(self, include_output: bool = True, include_meta: bool = True, include_skipped: bool = False, **_kw: Any) -> list[dict[str, Any]]:
         del include_output, include_meta
         out = []
@@ -664,5 +667,69 @@ def test_default_delete_body_focus_and_multi_dollar_pause_auto_resume(tmp_path: 
     assert len(rt._frame_stack) == 0
     assert ip.user_ns["a"] == 15
     assert ip.user_ns["b"] == 30
+
+
+def test_nested_return_explicit_edit_chains_back_to_parent(tmp_path: Path) -> None:
+    """From `$!step1()`, running `%return $!step2()` -> `%return 42` cleanly completes `step1`'s return too."""
+    ip, dh, rt = _setup_mock_solveit(tmp_path)  # default on_return="delete"
+
+    # Pre-create existing `step1` and `step2`
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "code", "content": "# inputs:"},
+                {"msg_type": "code", "content": "%return $!step2()"},
+            ]
+        ),
+        tmp_path / "notebooks" / "step1.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "code", "content": "# inputs:"},
+                {"msg_type": "code", "content": "%return 10"},
+            ]
+        ),
+        tmp_path / "notebooks" / "step2.ipynb",
+    )
+
+    # 1. Top-level `res = $!step1()` unfolds `step1` with `replay_caller=False` (no infinite loop!)
+    m_top = dh.add_msg("res = $!step1()", msg_type="code")
+    dh.current_id = m_top
+    ip.run_cell("res = $!step1()")
+    assert len(rt._frame_stack) == 1
+    assert rt._frame_stack[0].call_name == "step1"
+    assert rt._frame_stack[0].replay_caller is False
+
+    # 2. Inside `step1`, execute its `%return $!step2()` cell -> unfolds `step2` with `replay_caller=True`!
+    step1_ret_m = dh.msgs[-1]
+    assert step1_ret_m["content"] == "%return $!step2()"
+    dh.current_id = step1_ret_m["id"]
+    ip.run_cell(step1_ret_m["content"])
+    assert len(rt._frame_stack) == 2
+    assert rt._frame_stack[-1].call_name == "step2"
+    assert rt._frame_stack[-1].replay_caller is True
+
+    # 3. Edit `step2` to return `42` and run `%return 42`
+    step2_ret_m = dh.msgs[-1]
+    dh.update_msg(step2_ret_m["id"], content="%return 42")
+    dh.current_id = step2_ret_m["id"]
+    assert ip.run_cell("%return 42") == 42
+
+    # `step2` cells were deleted, `!` was stripped from `step1`'s cell, and `run_cells([step1_ret_m])` was queued!
+    assert len(rt._frame_stack) == 1 and rt._frame_stack[0].call_name == "step1"
+    assert dh.read_msg(id=step1_ret_m["id"])["content"] == "%return $step2()"  # type: ignore[index]
+    assert dh.run_cells_calls == [[step1_ret_m["id"]]]
+
+    # 4. Simulate SolveIt executing `run_cells([step1_ret_m])`: pops memoized `42` & finishes `step1`'s `%return`!
+    dh.current_id = step1_ret_m["id"]
+    assert ip.run_cell(dh.read_msg(id=step1_ret_m["id"])["content"]) == 42  # type: ignore[index]
+    assert len(rt._frame_stack) == 0
+    assert len(dh.msgs) == 1  # both `step2` and `step1` builder cells deleted cleanly!
+    assert ip.user_ns["res"] == 42
+
+    # 5. Saved `step1.ipynb` now calls `$step2()` cleanly (no `!`), so `$step1()` runs directly & returns 42!
+    assert ip.run_cell("$step1()") == 42
+
 
 
