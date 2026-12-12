@@ -1378,6 +1378,95 @@ def test_multiline_setup_no_replay_and_async_multi_dollar_replay(tmp_path: Path)
     unload_ipython_extension(ip)
 
 
+def test_named_arguments_matrix_create_call_and_edit(tmp_path: Path) -> None:
+    """Exhaustive matrix: variables/attrs/kwargs vs unnamed literals/exprs across create, call, and `$!` edit."""
+    from types import SimpleNamespace
+
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+    ip.user_ns["SimpleNamespace"] = SimpleNamespace
+    ip.run_cell("xs = [1, 2]; f = 3; extra = 99; obj = SimpleNamespace(vals=[10, 20])")
+
+    # --- A. Creating a brand-new notebook: unnamed positional literals/expressions MUST error ---
+    for bad_call in (
+        "$fresh(42)",
+        "$fresh([1, 2])",
+        "$fresh('hi')",
+        "$fresh(f + 1)",
+        "$fresh(len(xs))",
+        "$fresh(xs, 99)",
+    ):
+        before_msgs = len(dh.msgs)
+        with pytest.raises(ValueError, match=r"arguments must be named"):
+            ip.run_cell(bad_call)
+        assert len(rt._frame_stack) == 0
+        assert len(dh.msgs) == before_msgs  # zero stray cells inserted!
+
+    # Positional variable, attribute, keyword literal, and keyword variable ALL succeed on create!
+    for good_call, expected_sig in (
+        ("$c_var(xs)", "(xs)"),
+        ("$c_attr(obj.vals)", "(vals)"),
+        ("$c_kwlit(factor=2)", "(factor=2)"),
+        ("$c_kwvar(factor=f)", "(factor)"),
+        ("$c_mix(xs, factor=2)", "(xs, factor=2)"),
+    ):
+        m = dh.add_msg(good_call, msg_type="code")
+        dh.current_id = m
+        ip.run_cell(good_call)
+        assert expected_sig in dh.msgs[-3]["content"], f"{good_call} -> {dh.msgs[-3]['content']}"
+        ip.run_cell("%revert")
+        assert len(rt._frame_stack) == 0
+
+    # --- B. Calling an ALREADY-EXISTING notebook: unnamed positional literals & expressions MUST work ---
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return [x * factor for x in xs]"}], inputs_spec="xs, factor=2"),
+        tmp_path / "notebooks" / "existing_fn.ipynb",
+    )
+    assert ip.run_cell("$existing_fn([1, 2], 1 + 2)") == [3, 6]
+    assert ip.run_cell("$existing_fn([1, 2])") == [2, 4]
+
+    # --- C. `$!` editing an existing notebook ---
+    # 1. Existing positions accept unnamed literals (reusing existing param names `xs`, `factor`)
+    m_e1 = dh.add_msg("$!existing_fn([5, 6], 4)", msg_type="code")
+    dh.current_id = m_e1
+    ip.run_cell("$!existing_fn([5, 6], 4)")
+    assert "$existing_fn(xs, factor=2)" in dh.msgs[-2]["content"]
+    assert ip.user_ns["xs"] == [5, 6] and ip.user_ns["factor"] == 4
+    ip.run_cell("%revert")
+
+    # 2. Adding a NEW parameter with an unnamed positional literal/expr MUST error
+    for bad_add in ("$!existing_fn(xs, 3, 99)", "$!existing_fn(xs, 3, f + 1)"):
+        with pytest.raises(ValueError, match=r"arguments must be named"):
+            ip.run_cell(bad_add)
+        assert len(rt._frame_stack) == 0
+
+    # 3. Adding a NEW parameter via positional variable, keyword literal, or keyword variable MUST work
+    for good_add, expected_sig in (
+        ("$!existing_fn(xs, 3, extra)", "(xs, factor, extra)"),
+        ("$!existing_fn(xs, 3, extra=99)", "(xs, factor=2, extra=99)"),
+        ("$!existing_fn(xs, 3, extra=f)", "(xs, factor, extra)"),
+    ):
+        m = dh.add_msg(good_add, msg_type="code")
+        dh.current_id = m
+        ip.run_cell(good_add)
+        assert expected_sig in dh.msgs[-2]["content"], f"{good_add} -> {dh.msgs[-2]['content']}"
+        ip.run_cell("%revert")
+
+    # 4. Shrinking arity with a positional literal on an existing position reuses the existing param name (`xs`)
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return xs"}], inputs_spec="xs, factor"),
+        tmp_path / "notebooks" / "shrink_fn.ipynb",
+    )
+    m_sh = dh.add_msg("$!shrink_fn([7, 8])", msg_type="code")
+    dh.current_id = m_sh
+    ip.run_cell("$!shrink_fn([7, 8])")
+    assert "$shrink_fn(xs)" in dh.msgs[-2]["content"]
+    assert ip.user_ns["xs"] == [7, 8]
+    ip.run_cell("%revert")
+
+    unload_ipython_extension(ip)
+
+
+
 
 
 
