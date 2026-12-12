@@ -9,8 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 InputsStyle = Literal["meta", "comment", "magic"]
-OnReturnAction = Literal["collapse", "delete"]
-FocusMode = Literal["off", "skip", "collapse"]
+OnReturnAction = Literal["delete", "collapse"]
 
 CONFIG_FILENAME = ".litlib.toml"
 PACKAGE_VERSION = "0.2.1"
@@ -22,18 +21,16 @@ class LitlibConfig:
 
     notebooks_dir: str = "notebooks"
     inputs_style: InputsStyle = "meta"
-    on_return: OnReturnAction = "delete"
-    focus_mode: FocusMode = "off"
     autoreload: bool = True
     pycachy: bool = True
+    # Backend-only internal setting (not exposed in CLI or `.litlib.toml` template)
+    on_return: OnReturnAction = "delete"
 
     def validate(self) -> LitlibConfig:
         if self.inputs_style not in ("meta", "comment", "magic"):
             raise ValueError(f"inputs_style must be 'meta', 'comment', or 'magic', got {self.inputs_style!r}")
         if self.on_return not in ("collapse", "delete"):
             raise ValueError(f"on_return must be 'collapse' or 'delete', got {self.on_return!r}")
-        if self.focus_mode not in ("off", "skip", "collapse"):
-            raise ValueError(f"focus_mode must be 'off', 'skip', or 'collapse', got {self.focus_mode!r}")
         clean_dir = str(self.notebooks_dir or "notebooks").strip().strip("/\\")
         self.notebooks_dir = clean_dir or "notebooks"
         return self
@@ -43,8 +40,6 @@ class LitlibConfig:
             "# litlib_solveit workspace configuration\n"
             f'notebooks_dir = "{self.notebooks_dir}"\n'
             f'inputs_style = "{self.inputs_style}"  # "meta" (stored in notebook metadata), "comment", or "magic"\n'
-            f'on_return = "{self.on_return}"        # "delete" (clean parent) or "collapse" (fold + skip in parent)\n'
-            f'focus_mode = "{self.focus_mode}"           # "off" (SolveIt default), "skip", or "collapse"\n'
             f"autoreload = {'true' if self.autoreload else 'false'}\n"
             f"pycachy = {'true' if self.pycachy else 'false'}\n"
         )
@@ -53,8 +48,6 @@ class LitlibConfig:
         return {
             "notebooks_dir": self.notebooks_dir,
             "inputs_style": self.inputs_style,
-            "on_return": self.on_return,
-            "focus_mode": self.focus_mode,
             "autoreload": self.autoreload,
             "pycachy": self.pycachy,
         }
@@ -92,8 +85,6 @@ def load_config(root_dir: Path | str | None = None) -> LitlibConfig:
             cfg.inputs_style = str(data["inputs_style"])  # type: ignore[assignment]
         if "on_return" in data:
             cfg.on_return = str(data["on_return"])  # type: ignore[assignment]
-        if "focus_mode" in data:
-            cfg.focus_mode = str(data["focus_mode"])  # type: ignore[assignment]
         if "autoreload" in data:
             cfg.autoreload = bool(data["autoreload"])
         if "pycachy" in data:

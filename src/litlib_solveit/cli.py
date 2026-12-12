@@ -195,9 +195,21 @@ def merge_craft_notebook(
     nb.cells = updated_cells
     nb.metadata.setdefault("litlib_solveit", {})
     nb.metadata["litlib_solveit"]["package_version"] = version
-    write_notebook(nb, craft_path)
+
+    # Only rewrite `CRAFT.ipynb` and report "updated" when something actually changed!
+    def _cell_fp(cells: list[NotebookNode]) -> list[tuple[str, str, dict[str, Any]]]:
+        return [(str(c.cell_type), str(c.source or ""), dict(c.metadata or {})) for c in cells]
+
+    orig_nb = read_notebook(craft_path)
+    changed = _cell_fp(orig_nb.cells) != _cell_fp(nb.cells) or (orig_nb.metadata != nb.metadata)
+    if changed:
+        write_notebook(nb, craft_path)
+        action = "updated" if had_managed else "merged"
+    else:
+        action = "unchanged"
     return {
-        "action": "updated" if had_managed else "merged",
+        "action": action,
+        "changed": changed,
         "user_cells_preserved": len(user_cells),
         "customized_preserved": customized_roles,
         "managed_cells": len(new_managed),
@@ -236,8 +248,6 @@ def init_workspace(
     *,
     notebooks_dir: str | None = None,
     inputs_style: str | None = None,
-    on_return: str | None = None,
-    focus_mode: str | None = None,
     autoreload: bool | None = None,
     pycachy: bool | None = None,
     force_craft: bool = False,
@@ -254,10 +264,6 @@ def init_workspace(
         cfg.notebooks_dir = notebooks_dir
     if inputs_style is not None:
         cfg.inputs_style = inputs_style  # type: ignore[assignment]
-    if on_return is not None:
-        cfg.on_return = on_return  # type: ignore[assignment]
-    if focus_mode is not None:
-        cfg.focus_mode = focus_mode  # type: ignore[assignment]
     if autoreload is not None:
         cfg.autoreload = autoreload
     if pycachy is not None:
@@ -281,7 +287,7 @@ def init_workspace(
         "notebooks_dir": str(nb_dir),
         "config": str(cfg_path),
         "craft_notebook": str(craft_path),
-        "craft_written": craft_res["action"] in ("created", "overwritten", "merged", "updated"),
+        "craft_written": bool(craft_res.get("changed", craft_res["action"] in ("created", "overwritten"))),
         "craft": craft_res,
         "indexed_notebooks": n_indexed,
         "settings": cfg.as_dict(),
@@ -296,8 +302,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("dir", nargs="?", default=".", help="Target workspace directory (default: .)")
     p_init.add_argument("--notebooks-dir", default=None, help="Sub-notebook root folder (default: notebooks)")
     p_init.add_argument("--inputs-style", choices=["meta", "comment", "magic"], default=None)
-    p_init.add_argument("--on-return", choices=["delete", "collapse"], default=None)
-    p_init.add_argument("--focus-mode", choices=["off", "skip", "collapse"], default=None)
     p_init.add_argument("--no-autoreload", action="store_true", help="Omit %autoreload 2 from CRAFT.ipynb")
     p_init.add_argument("--no-pycachy", action="store_true", help="Omit pycachy enable_cachy() from CRAFT.ipynb")
     p_init.add_argument("--force-craft", action="store_true", help="Overwrite entire CRAFT.ipynb instead of merging managed cells")
@@ -325,8 +329,6 @@ def main(argv: list[str] | None = None) -> int:
             args.dir,
             notebooks_dir=args.notebooks_dir,
             inputs_style=args.inputs_style,
-            on_return=args.on_return,
-            focus_mode=args.focus_mode,
             autoreload=False if args.no_autoreload else None,
             pycachy=False if args.no_pycachy else None,
             force_craft=bool(args.force_craft),
@@ -337,22 +339,26 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, indent=2))
         elif args.remove_craft:
             n_rem = res["craft"].get("removed", 0)
-            print(f"litlib_solveit: removed {n_rem} managed cell(s) from {res['craft_notebook']}")
+            print(f"litlib_solveit: removed {n_rem} managed cell(s) from CRAFT.ipynb")
         else:
             craft = res["craft"]
             s = res["settings"]
-            extra = []
-            if craft.get("user_cells_preserved"):
-                extra.append(f"{craft['user_cells_preserved']} user cell(s) preserved")
-            if craft.get("customized_preserved"):
-                extra.append(f"kept customized: {', '.join(craft['customized_preserved'])}")
-            craft_note = f"{craft['action']}" + (f" ({'; '.join(extra)})" if extra else "")
-            print(
-                f"litlib_solveit initialized in {res['root']}\n"
-                f"  {s['notebooks_dir']}/: {res['indexed_notebooks']} notebook(s) indexed\n"
-                f"  CRAFT.ipynb: {craft_note}\n"
-                f"  .litlib.toml: inputs={s['inputs_style']}, on_return={s['on_return']}, focus_mode={s['focus_mode']}"
-            )
+            n_nb = res["indexed_notebooks"]
+            nb_lbl = f"{n_nb} existing notebook(s) indexed" if n_nb else "0 existing notebooks"
+            lines = [f"litlib_solveit ready (using ./{s['notebooks_dir']} — {nb_lbl})"]
+            action = craft["action"]
+            if action != "unchanged":
+                verb = {"created": "Created", "overwritten": "Overwrote", "merged": "Merged into", "updated": "Updated"}.get(
+                    action, action.capitalize()
+                )
+                extra: list[str] = []
+                if craft.get("user_cells_preserved"):
+                    extra.append(f"{craft['user_cells_preserved']} user cell(s) preserved")
+                if craft.get("customized_preserved"):
+                    extra.append(f"kept customized: {', '.join(craft['customized_preserved'])}")
+                suffix = f" ({'; '.join(extra)})" if extra else ""
+                lines.append(f"  {verb} CRAFT.ipynb{suffix}")
+            print("\n".join(lines))
         return 0
 
     if args.command == "search":

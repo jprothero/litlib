@@ -18,7 +18,7 @@ litlib init
 
 `litlib init .` creates:
 - `notebooks/` — folder-as-namespace root (`notebooks/A/B.ipynb` ↔ `$A.B(...)`).
-- `.litlib.toml` — workspace config (`inputs_style`, `on_return`, `focus_mode`, `autoreload`, `pycachy`).
+- `.litlib.toml` — workspace config (`inputs_style`, `autoreload`, `pycachy`).
 - `CRAFT.ipynb` — SolveIt folder-level startup dialog enabling `%autoreload 2`, `pycachy` (`enable_cachy()`), `%load_ext litlib_solveit`, and a short AI prompt note. Pass `--no-autoreload` or `--no-pycachy` to omit either.
 
 ---
@@ -83,14 +83,7 @@ SolveIt stores dialogs as `.ipynb` with SolveIt-specific cell metadata. Verify t
 
 Remember to test these 3 configurable switches live in SolveIt and update `.litlib.toml` once you know what feels best:
 
-1. **`on_return`: `"delete"` (default) vs `"collapse"`**
-   ```python
-   %litlib_config on_return=delete    # default: removes builder cells cleanly
-   %litlib_config on_return=collapse  # folds under `#### ✓ $foo` + skipped=1
-   ```
-   Compare whether you prefer a spotless parent dialog (`delete`) or a collapsed audit trail (`collapse`).
-
-2. **`inputs_style`: `"meta"` (default) vs `"comment"` vs `"magic"`**
+1. **`inputs_style`: `"meta"` (default) vs `"comment"` vs `"magic"`**
    ```python
    %litlib_config inputs_style=meta     # default: 3 cells (header, body, %return); inputs stored in notebook metadata
    %litlib_config inputs_style=comment  # 4 cells: adds `# inputs: x, y`
@@ -98,15 +91,7 @@ Remember to test these 3 configurable switches live in SolveIt and update `.litl
    ```
    *(Even with `inputs_style=meta`, you can manually add `# inputs: x: int = 1` in cell 0 anytime you want explicit defaults or type annotations.)*
 
-3. **`focus_mode`: `"off"` (default) vs `"skip"` vs `"collapse"`**
-   ```python
-   %litlib_config focus_mode=off       # SolveIt default: parent messages stay in AI context
-   %litlib_config focus_mode=skip      # hides messages above `$call` from AI (`skipped=1`)
-   %litlib_config focus_mode=collapse  # hides AND collapses messages above `$call`
-   ```
-   *(All three keep the `$call` cell itself visible as scaffolding context, and `%revert` restores everything even after a kernel restart!)*
-
-4. **nbdev-style `exported=1` separation:**
+2. **nbdev-style `exported=1` separation:**
    - Try building a sub-notebook with exploratory cells + `assert` checks, then toggle SolveIt's **Export** flag (or add `#| export`) only on the core implementation cell(s) before running `%return`.
    - Confirm `$foo(...)` executes *only* the exported logic (fast, no test/prompt noise), while `$!foo(...)` unfolds the **entire** literate notebook including notes, prompts, assertions, and previous outputs!
 

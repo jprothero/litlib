@@ -377,7 +377,6 @@ class ActiveFrame:
     assign_target: str | None
     inserted_msgids: list[str] = field(default_factory=list)
     saved_ns: dict[str, Any] = field(default_factory=dict)
-    hidden_above: list[dict[str, Any]] = field(default_factory=list)  # [{id, skipped, i_collapsed, o_collapsed}]
     inputs_bound: dict[str, Any] = field(default_factory=dict)
     inputs_spec: str = ""
     replay_caller: bool = False
@@ -394,7 +393,6 @@ class ActiveFrame:
             "header_msgid": self.header_msgid,
             "assign_target": self.assign_target,
             "inserted_msgids": list(self.inserted_msgids),
-            "hidden_above": list(self.hidden_above),
             "inputs_spec": self.inputs_spec,
             "replay_caller": self.replay_caller,
             "direct_parent_return": self.direct_parent_return,
@@ -499,7 +497,7 @@ class LitlibRuntime:
     # ------------------------------------------------------------------
 
     def configure(self, *, save: bool = False, **kwargs: Any) -> dict[str, Any]:
-        """View or update live settings (`inputs_style`, `on_return`, `focus_mode`, `notebooks_dir`)."""
+        """View or update live settings (`inputs_style`, `notebooks_dir`)."""
         for k, v in kwargs.items():
             if not hasattr(self.config, k):
                 raise ValueError(f"Unknown litlib config key: {k!r}")
@@ -637,7 +635,6 @@ class LitlibRuntime:
         _edit: bool = False,
         _assign: str | None = None,
         _arg_names: tuple[str, ...] = (),
-        _focus: str | None = None,
         **kwargs: Any,
     ) -> Any:
         """Execute `$name(...)` via its compiled module; raise `_LitlibPendingUnfold` when Mode A must unfold.
@@ -687,7 +684,6 @@ class LitlibRuntime:
         _edit: bool = False,
         _assign: str | None = None,
         _arg_names: tuple[str, ...] = (),
-        _focus: str | None = None,
         **kwargs: Any,
     ) -> Any:
         """Top-level `$name(...)`: run `call()`, unfolding Mode A inline on the kernel's own loop when it must."""
@@ -702,7 +698,7 @@ class LitlibRuntime:
             if curr_mid and (curr_mid, resolved_name) in self._replay_return_values:
                 return self._replay_return_values.pop((curr_mid, resolved_name))
         try:
-            return self.call(name, *args, _edit=_edit, _assign=_assign, _arg_names=_arg_names, _focus=_focus, **kwargs)
+            return self.call(name, *args, _edit=_edit, _assign=_assign, _arg_names=_arg_names, **kwargs)
         except _LitlibPendingUnfold as p:
             if p.tb:
                 print(p.tb)
@@ -714,7 +710,6 @@ class LitlibRuntime:
                 kwargs=p.kwargs,
                 assign_target=_assign if p.top else None,
                 arg_names=p.arg_names,
-                focus_override=_focus,
                 is_edit=p.is_edit,
                 error_summary=err,
                 force_replay=not p.top,
@@ -766,46 +761,6 @@ class LitlibRuntime:
         if bind_return and frame.assign_target:
             ns[frame.assign_target] = return_value
 
-    async def _aapply_focus_mode(self, caller_msgid: str | None, focus_mode: str) -> list[dict[str, Any]]:
-        """Optionally hide (`skip`) or hide+collapse (`collapse`) messages strictly above `caller_msgid`."""
-        if focus_mode == "off" or not self.dh.available or not caller_msgid:
-            return []
-        all_msgs = await self.dh.find_msgs()
-        modified: list[dict[str, Any]] = []
-        for m in all_msgs:
-            mid = str(m.get("id") or "")
-            if not mid:
-                continue
-            if mid == caller_msgid:
-                break  # Keep the `$call` cell itself visible as scaffolding context!
-            orig_skip = int(bool(m.get("skipped", 0)))
-            orig_ic = int(bool(m.get("i_collapsed", 0)))
-            orig_oc = int(bool(m.get("o_collapsed", 0)))
-            if focus_mode == "skip":
-                if orig_skip:
-                    continue
-                await self.dh.update_msg(mid, skipped=1)
-            elif focus_mode == "collapse":
-                if orig_skip and orig_ic and orig_oc:
-                    continue
-                await self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
-            modified.append({"id": mid, "skipped": orig_skip, "i_collapsed": orig_ic, "o_collapsed": orig_oc})
-        return modified
-
-    async def _arestore_focus_mode(self, hidden_above: list[dict[str, Any]]) -> None:
-        if not self.dh.available or not hidden_above:
-            return
-        for rec in hidden_above:
-            try:
-                await self.dh.update_msg(
-                    rec["id"],
-                    skipped=rec["skipped"],
-                    i_collapsed=rec["i_collapsed"],
-                    o_collapsed=rec["o_collapsed"],
-                )
-            except Exception:
-                pass
-
     def _format_inputs_cell(self, spec: str) -> str:
         if self.config.inputs_style == "magic":
             return f"%inputs {spec}".strip()
@@ -820,7 +775,6 @@ class LitlibRuntime:
         kwargs: dict[str, Any],
         assign_target: str | None,
         arg_names: tuple[str, ...],
-        focus_override: str | None,
         is_edit: bool,
         error_summary: str | None = None,
         force_replay: bool = False,
@@ -850,8 +804,6 @@ class LitlibRuntime:
         eff_assign = None if (replay_caller or direct_parent_return) else assign_target
 
         fid = uuid.uuid4().hex[:8]
-        eff_focus = focus_override or self.config.focus_mode
-        hidden_above = await self._aapply_focus_mode(caller_msgid, eff_focus)
         saved_ns = self._push_strict_ns(inputs_bound)
 
         inserted: list[str] = []
@@ -952,7 +904,6 @@ class LitlibRuntime:
             assign_target=eff_assign,
             inserted_msgids=inserted,
             saved_ns=saved_ns,
-            hidden_above=hidden_above,
             inputs_bound=inputs_bound,
             inputs_spec=inputs_spec,
             replay_caller=replay_caller,
@@ -1072,7 +1023,6 @@ class LitlibRuntime:
         # 2. Restore parent Python RAM namespace & bind `res = value`
         self._frame_stack.pop()
         self._pop_strict_ns(frame, return_value=value, bind_return=True)
-        await self._arestore_focus_mode(frame.hidden_above)
         self._save_checkpoint()
 
         # 3. Fold (`collapse`) or remove (`delete`) builder cells cleanly AFTER `%return` finishes,
@@ -1128,7 +1078,6 @@ class LitlibRuntime:
             _, all_ids = await self._acollect_frame_slice(frame, include_all_inserted=True)
             ids_to_del = all_ids or list(frame.inserted_msgids)
             self._pop_strict_ns(frame, bind_return=False)
-            await self._arestore_focus_mode(frame.hidden_above)
             self._save_checkpoint()
 
             async def _cleanup_revert() -> None:
@@ -1147,13 +1096,12 @@ class LitlibRuntime:
             try:
                 frames_data = json.loads(cp.read_text(encoding="utf-8"))
                 for rec in reversed(frames_data):
-                    await self._arestore_focus_mode(rec.get("hidden_above") or [])
                     await self._aclear_caller_banner(rec.get("caller_msgid"), str(rec.get("frame_id") or ""))
                     mids = list(rec.get("inserted_msgids") or [])
                     if mids:
                         await self.dh.del_msgs(mids)
                 cp.unlink(missing_ok=True)
-                return _LitlibCard("↩ Reverted from checkpoint", "Restored hidden messages and cleared frame.", tone="amber")
+                return _LitlibCard("↩ Reverted from checkpoint", "Cleared frame cells.", tone="amber")
             except Exception as exc:
                 return _LitlibCard("Checkpoint revert failed", str(exc), tone="rose")
 

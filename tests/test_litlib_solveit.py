@@ -272,8 +272,8 @@ def test_transform_calls_edits_search_inputs_return_and_safety() -> None:
     assert transform_source("%return --delete out\n") == "__litlib__.emit(out, on_return='delete')\n"
     assert transform_source("%revert\n") == "__litlib__.revert()\n"
     assert (
-        transform_source("%litlib_config focus_mode=skip on_return=delete save=true\n")
-        == "__litlib__.configure(focus_mode='skip', on_return='delete', save=True)\n"
+        transform_source("%litlib_config inputs_style=comment save=true\n")
+        == "__litlib__.configure(inputs_style='comment', save=True)\n"
     )
 
     # Strings, comments, `!shell`, and other `%%` cell magics must stay untouched
@@ -397,7 +397,7 @@ def _setup_mock_solveit(tmp_path: Path, **cfg_kwargs: Any) -> tuple[MockIPython,
 
 
 def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_path: Path) -> None:
-    ip, dh, rt = _setup_mock_solveit(tmp_path, on_return="collapse", focus_mode="off")
+    ip, dh, rt = _setup_mock_solveit(tmp_path, on_return="collapse")
 
     # Parent dialog has context note + user variables
     m_note = dh.add_msg("Parent context note", msg_type="note")
@@ -410,7 +410,7 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     dh.current_id = m_call
     ip.run_cell("cleaned = $clean_pos(raw)")
 
-    # Default focus_mode="off": parent messages remain visible & unskipped
+    # Parent messages always stay visible & unskipped (SolveIt default)
     assert dh.read_msg(id=m_note)["skipped"] == 0  # type: ignore[index]
     assert dh.read_msg(id=m_setup)["skipped"] == 0  # type: ignore[index]
 
@@ -516,18 +516,15 @@ def test_mode_a_auto_unfold_on_error_including_nested_calls(tmp_path: Path) -> N
     assert any("ZeroDivisionError" in m["content"] and "$inner" in m["content"] for m in dh.msgs)
 
 
-def test_focus_mode_and_crash_recovery_revert(tmp_path: Path) -> None:
-    ip, dh, rt = _setup_mock_solveit(tmp_path, focus_mode="collapse")
+def test_revert_full_slice_and_crash_recovery(tmp_path: Path) -> None:
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
 
-    m_above = dh.add_msg("Old context", msg_type="note")
+    m_above = dh.add_msg("Parent context", msg_type="note")
     m_call = dh.add_msg("$step_x(42)", msg_type="code")
     dh.current_id = m_call
     ip.run_cell("$step_x(42)")
 
-    # `m_above` is hidden & collapsed, while `m_call` itself stays visible!
-    assert dh.read_msg(id=m_above)["skipped"] == 1  # type: ignore[index]
-    assert dh.read_msg(id=m_above)["i_collapsed"] == 1  # type: ignore[index]
-    assert dh.read_msg(id=m_call)["skipped"] == 0  # type: ignore[index]
+    assert dh.read_msg(id=m_above)["skipped"] == 0  # type: ignore[index]
     assert len(dh.msgs) == 2 + 3  # caller + above + [header, body, %return]
 
     # 1. Running `%revert` from the middle `body` cell (ABOVE `%return`) must delete ALL frame cells including `%return`!
@@ -537,8 +534,6 @@ def test_focus_mode_and_crash_recovery_revert(tmp_path: Path) -> None:
     ip.run_cell("%revert")
     assert len(rt._frame_stack) == 0
     assert len(dh.msgs) == 2  # header, body (%revert), AND %return ALL removed!
-    assert dh.read_msg(id=m_above)["skipped"] == 0  # type: ignore[index]
-    assert dh.read_msg(id=m_above)["i_collapsed"] == 0  # type: ignore[index]
 
     # 2. Simulate kernel restart (wipe in-memory stack!) -> `%revert` recovers cleanly from disk checkpoint!
     dh.current_id = m_call
@@ -546,24 +541,28 @@ def test_focus_mode_and_crash_recovery_revert(tmp_path: Path) -> None:
     assert len(dh.msgs) == 5
     rt._frame_stack.clear()
     ip.run_cell("%revert")
-
-    assert dh.read_msg(id=m_above)["skipped"] == 0  # type: ignore[index]
-    assert dh.read_msg(id=m_above)["i_collapsed"] == 0  # type: ignore[index]
     assert len(dh.msgs) == 2  # builder cells removed cleanly
 
 
 def test_cli_init_craft_notebook_and_flags(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    rc = cli_main(["init", str(tmp_path), "--inputs-style", "magic", "--on-return", "delete"])
+    rc = cli_main(["init", str(tmp_path), "--inputs-style", "magic"])
     assert rc == 0
     human_out = capsys.readouterr().out
-    assert "litlib_solveit initialized" in human_out and "{" not in human_out
+    assert "using ./notebooks" in human_out and "Created CRAFT.ipynb" in human_out and "{" not in human_out
     assert (tmp_path / "notebooks").is_dir()
     assert (tmp_path / "CRAFT.ipynb").is_file()
 
-    # `--verbose` / `--json` prints full JSON details
+    # Re-running `litlib init` when nothing changed must NOT claim "Updated CRAFT.ipynb"!
+    assert cli_main(["init", str(tmp_path)]) == 0
+    re_out = capsys.readouterr().out
+    assert "using ./notebooks" in re_out
+    assert "CRAFT.ipynb" not in re_out
+
+    # `--verbose` / `--json` prints full JSON details with `action == "unchanged"`
     assert cli_main(["init", str(tmp_path), "--verbose"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["craft_written"] is True
+    assert out["craft"]["action"] == "unchanged"
+    assert out["craft_written"] is False
 
     cfg = load_config(tmp_path)
     assert cfg.inputs_style == "magic" and cfg.on_return == "delete" and cfg.autoreload is True and cfg.pycachy is True
