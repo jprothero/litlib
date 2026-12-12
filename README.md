@@ -1,4 +1,4 @@
-# `litlib_solveit`
+# `litlib`
 
 Minimal, zero-extension literate sub-notebook composition for [SolveIt](https://solve.it.com).
 
@@ -12,9 +12,9 @@ Minimal, zero-extension literate sub-notebook composition for [SolveIt](https://
 
 ## Quickstart inside SolveIt
 ```bash
-pip install -e ./litlib_solveit
+pip install -e ./litlib
 litlib init
 ```
-Open any dialog in that folder — `CRAFT.ipynb` auto-loads `%autoreload 2`, `pycachy`, `%load_ext litlib_solveit`, and the AI usage note.
+Open any dialog in that folder — `CRAFT.ipynb` auto-loads `%autoreload 2`, `pycachy`, `%load_ext litlib`, and the AI usage note.
 
 See [SOLVEIT_HANDOFF.md](./SOLVEIT_HANDOFF.md) for the live SolveIt verification checklist and tuning knobs.

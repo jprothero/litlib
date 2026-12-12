@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from litlib_solveit.resolver import (
+from litlib.resolver import (
     call_name_from_path,
     extract_notebook_signature,
     iter_notebooks,

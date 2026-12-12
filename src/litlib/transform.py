@@ -1,4 +1,4 @@
-"""Minimal, token-safe source rewriter for `litlib_solveit`.
+"""Minimal, token-safe source rewriter for `litlib`.
 
 Rewrites exactly four literate constructs in Python code cells:
 - `$foo(a, b=2)` / `$A.B(x)`      -> `__litlib__.call('A.B', x, ...)`

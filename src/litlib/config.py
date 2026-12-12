@@ -1,4 +1,4 @@
-"""Configuration loader and runtime settings for `litlib_solveit`."""
+"""Configuration loader and runtime settings for `litlib`."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class LitlibConfig:
 
     def to_toml(self) -> str:
         return (
-            "# litlib_solveit workspace configuration\n"
+            "# litlib workspace configuration\n"
             f'notebooks_dir = "{self.notebooks_dir}"\n'
             f'inputs_style = "{self.inputs_style}"  # "meta" (stored in notebook metadata), "comment", or "magic"\n'
             f"autoreload = {'true' if self.autoreload else 'false'}\n"

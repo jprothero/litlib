@@ -1,4 +1,4 @@
-"""Comprehensive unit tests for `litlib_solveit` (transform, compiler, index, Mode A runtime, CLI)."""
+"""Comprehensive unit tests for `litlib` (transform, compiler, index, Mode A runtime, CLI)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from litlib_solveit import (
+from litlib import (
     LitlibConfig,
     LitlibRuntime,
     NotebookIndex,
@@ -17,8 +17,8 @@ from litlib_solveit import (
     transform_source,
     unload_ipython_extension,
 )
-from litlib_solveit.cli import main as cli_main
-from litlib_solveit.resolver import (
+from litlib.cli import main as cli_main
+from litlib.resolver import (
     compile_notebook,
     load_compiled_entry,
     messages_to_notebook,
@@ -27,7 +27,7 @@ from litlib_solveit.resolver import (
     resolve_notebook_path,
     write_notebook,
 )
-from litlib_solveit.transform import parse_inputs_cell, parse_return_line
+from litlib.transform import parse_inputs_cell, parse_return_line
 
 
 # ---------------------------------------------------------------------------
@@ -570,7 +570,7 @@ def test_cli_init_craft_notebook_and_flags(tmp_path: Path, capsys: pytest.Captur
     craft_src = "\n".join(c.source for c in read_notebook(tmp_path / "CRAFT.ipynb").cells)
     assert "%autoreload 2" in craft_src
     assert "enable_cachy()" in craft_src
-    assert "%load_ext litlib_solveit" in craft_src
+    assert "%load_ext litlib" in craft_src
 
     # Verify `--no-autoreload --no-pycachy --force-craft` omits both cleanly
     assert cli_main(["init", str(tmp_path), "--no-autoreload", "--no-pycachy", "--force-craft"]) == 0
@@ -578,7 +578,7 @@ def test_cli_init_craft_notebook_and_flags(tmp_path: Path, capsys: pytest.Captur
     craft_min = "\n".join(c.source for c in read_notebook(tmp_path / "CRAFT.ipynb").cells)
     assert "%autoreload 2" not in craft_min
     assert "enable_cachy()" not in craft_min
-    assert "%load_ext litlib_solveit" in craft_min
+    assert "%load_ext litlib" in craft_min
 
 
 def test_async_dialoghelper_bridge_unwraps_via_run_sync(tmp_path: Path) -> None:
@@ -664,7 +664,7 @@ def test_default_delete_body_focus_and_multi_dollar_pause_auto_resume(tmp_path: 
     dh.update_msg(ret_m["id"], content="%return x + 10")
     dh.current_id = ret_m["id"]
     assert ip.run_cell("%return x + 10") == 15
-    assert read_notebook(tmp_path / "notebooks" / "step1.ipynb").metadata["litlib_solveit"]["inputs"] == "x"
+    assert read_notebook(tmp_path / "notebooks" / "step1.ipynb").metadata["litlib"]["inputs"] == "x"
     assert len(dh.msgs) == 1  # builder cells deleted cleanly!
     assert dh.run_cells_calls == [[m_call]]
 
@@ -810,7 +810,7 @@ def test_edit_updates_mismatched_inputs_and_preserves_matching_defaults(tmp_path
 
 def test_detect_workspace_root_prefers_local_project_over_jupygate_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A project subfolder with `.litlib.toml` wins over `JUPYGATE_ROOT`."""
-    from litlib_solveit.config import detect_workspace_root
+    from litlib.config import detect_workspace_root
 
     proj = tmp_path / "my_proj"
     proj.mkdir()
@@ -827,7 +827,7 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
     """Existing `CRAFT.ipynb` merges managed cells safely, auto-syncs on upgrade, and removes cleanly."""
     from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
-    from litlib_solveit.cli import merge_craft_notebook, sync_craft_on_load
+    from litlib.cli import _cell_hash, sync_craft_on_load
 
     # 1. Pre-existing user `CRAFT.ipynb` with custom note + custom `%autoreload 2` cell
     proj = tmp_path / "proj"
@@ -853,21 +853,19 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
     sources = [c.source for c in nb.cells]
     assert any("Do not overwrite me!" in s for s in sources)
     assert sum("%autoreload 2" in s for s in sources) == 1  # not duplicated!
-    assert any("%load_ext litlib_solveit" in s for s in sources)
-    assert any("litlib_solveit conventions" in s for s in sources)
+    assert any("%load_ext litlib" in s for s in sources)
+    assert any("litlib conventions" in s for s in sources)
 
     # 2. Simulate an older package version (`0.1.0`) in managed cells -> `sync_craft_on_load` auto-updates ONLY unedited managed cells!
     #    Also hand-edit the `setup` cell (removing `enable_cachy`) and verify our sha256 eject preserves the hand-edit!
-    from litlib_solveit.cli import _cell_hash
-
     for c in nb.cells:
-        if (c.metadata.get("litlib_solveit") or {}).get("managed"):
-            c.metadata["litlib_solveit"]["version"] = "0.1.0"
-            if c.metadata["litlib_solveit"]["role"] == "guide":
+        if (c.metadata.get("litlib") or {}).get("managed"):
+            c.metadata["litlib"]["version"] = "0.1.0"
+            if c.metadata["litlib"]["role"] == "guide":
                 c.source = "OLD OUTDATED GUIDE"
-                c.metadata["litlib_solveit"]["sha256"] = _cell_hash(c.source)  # simulates unedited v0.1.0 guide
-            elif c.metadata["litlib_solveit"]["role"] == "setup":
-                c.source = "%load_ext litlib_solveit  # hand-edited without pycachy"
+                c.metadata["litlib"]["sha256"] = _cell_hash(c.source)  # simulates unedited v0.1.0 guide
+            elif c.metadata["litlib"]["role"] == "setup":
+                c.source = "%load_ext litlib  # hand-edited without pycachy"
     write_notebook(nb, craft)
 
     cfg = load_config(proj)

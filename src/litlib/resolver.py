@@ -15,7 +15,7 @@ import nbformat
 from nbformat import NotebookNode
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
-from litlib_solveit.transform import ParsedInputs, parse_inputs_cell, parse_inputs_spec, parse_return_line, transform_source
+from litlib.transform import ParsedInputs, parse_inputs_cell, parse_inputs_spec, parse_return_line, transform_source
 
 _SKIP_DIRS = frozenset(
     {
@@ -204,7 +204,7 @@ def messages_to_notebook(messages: list[dict[str, Any]], *, inputs_spec: str | N
     nb_meta: dict[str, Any] = {"version": 1}
     if inputs_spec is not None:
         nb_meta["inputs"] = inputs_spec
-    return new_notebook(cells=cells, metadata={"litlib_solveit": nb_meta})
+    return new_notebook(cells=cells, metadata={"litlib": nb_meta})
 
 
 def notebook_to_messages(nb: NotebookNode) -> list[dict[str, Any]]:
@@ -267,7 +267,7 @@ def extract_notebook_signature(nb: NotebookNode) -> tuple[ParsedInputs | None, s
             if rt is not None:
                 ret_type = rt.return_type
     if parsed_in is None:
-        meta = (nb.get("metadata") or {}).get("litlib_solveit") or {}
+        meta = (nb.get("metadata") or {}).get("litlib") or {}
         if "inputs" in meta and meta["inputs"] is not None:
             parsed_in = parse_inputs_spec(str(meta["inputs"]), style="meta")
     return parsed_in, ret_type
@@ -379,7 +379,7 @@ def compile_notebook(
     indented_body = textwrap.indent(body_code, "    ")
 
     header_lines = [
-        f"# Auto-compiled by litlib_solveit from {call_name}.ipynb",
+        f"# Auto-compiled by litlib from {call_name}.ipynb",
         hash_marker,
     ]
     if hoisted_imports:

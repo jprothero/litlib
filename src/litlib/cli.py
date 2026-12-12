@@ -1,4 +1,4 @@
-"""CLI for `litlib_solveit`: `litlib init` (managed `CRAFT.ipynb` merge), `litlib search`, `litlib index`."""
+"""CLI for `litlib`: `litlib init` (managed `CRAFT.ipynb` merge), `litlib search`, `litlib index`."""
 
 from __future__ import annotations
 
@@ -11,23 +11,26 @@ from typing import Any
 from nbformat import NotebookNode
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
-from litlib_solveit.config import CONFIG_FILENAME, PACKAGE_VERSION, LitlibConfig, load_config, save_config
-from litlib_solveit.index import NotebookIndex
-from litlib_solveit.resolver import read_notebook, write_notebook
+from litlib.config import CONFIG_FILENAME, PACKAGE_VERSION, LitlibConfig, load_config, save_config
+from litlib.index import NotebookIndex
+from litlib.resolver import read_notebook, write_notebook
 
 
 def _cell_hash(source: str) -> str:
     return hashlib.sha256(str(source or "").strip().encode("utf-8")).hexdigest()[:16]
 
 
+def _litlib_meta(cell: NotebookNode) -> dict[str, Any]:
+    return (cell.get("metadata") or {}).get("litlib") or {}
+
+
 def _is_managed_cell(cell: NotebookNode) -> bool:
-    meta = (cell.get("metadata") or {}).get("litlib_solveit") or {}
-    return bool(meta.get("managed"))
+    return bool(_litlib_meta(cell).get("managed"))
 
 
 def _is_user_customized(cell: NotebookNode) -> bool:
     """Return True if a managed cell's text was manually edited by the user after litlib wrote it."""
-    meta = (cell.get("metadata") or {}).get("litlib_solveit") or {}
+    meta = _litlib_meta(cell)
     stored = meta.get("sha256")
     if not meta.get("managed") or not stored:
         return False
@@ -35,12 +38,12 @@ def _is_user_customized(cell: NotebookNode) -> bool:
 
 
 def _managed_role(cell: NotebookNode) -> str | None:
-    meta = (cell.get("metadata") or {}).get("litlib_solveit") or {}
+    meta = _litlib_meta(cell)
     return str(meta["role"]) if meta.get("managed") and meta.get("role") else None
 
 
 def _managed_version(cell: NotebookNode) -> str | None:
-    meta = (cell.get("metadata") or {}).get("litlib_solveit") or {}
+    meta = _litlib_meta(cell)
     return str(meta["version"]) if meta.get("managed") and meta.get("version") else None
 
 
@@ -65,12 +68,12 @@ def _build_managed_craft_cells(
             "    pass"
         )
     if not has_user_load_ext:
-        setup_parts.append("%load_ext litlib_solveit")
+        setup_parts.append("%load_ext litlib")
 
     cells: list[NotebookNode] = []
     if setup_parts:
         setup_src = (
-            "# managed by litlib_solveit — configure via .litlib.toml or `litlib init --no-pycachy --no-autoreload`\n"
+            "# managed by litlib — configure via .litlib.toml or `litlib init --no-pycachy --no-autoreload`\n"
             + "\n\n".join(setup_parts)
         )
         setup_cell = new_code_cell(setup_src)
@@ -83,7 +86,7 @@ def _build_managed_craft_cells(
             "heading_collapsed": 0,
             "pinned": 0,
         }
-        setup_cell.metadata["litlib_solveit"] = {
+        setup_cell.metadata["litlib"] = {
             "managed": True,
             "role": "setup",
             "version": version,
@@ -92,7 +95,7 @@ def _build_managed_craft_cells(
         cells.append(setup_cell)
 
     guide_text = (
-        "### litlib_solveit conventions\n"
+        "### litlib conventions\n"
         f"- Reusable sub-notebooks live under `{cfg.notebooks_dir}/`; folder path equals dotted `$` call name "
         f"(e.g. `{cfg.notebooks_dir}/stats/zscore.ipynb` -> `$stats.zscore(xs)`).\n"
         "- Calling `$name(...)` runs the compiled sub-notebook, or unfolds it inline if missing (or on error).\n"
@@ -111,7 +114,7 @@ def _build_managed_craft_cells(
         "heading_collapsed": 0,
         "pinned": 1,
     }
-    guide_cell.metadata["litlib_solveit"] = {
+    guide_cell.metadata["litlib"] = {
         "managed": True,
         "role": "guide",
         "version": version,
@@ -125,7 +128,7 @@ def build_craft_notebook(cfg: LitlibConfig, *, version: str = PACKAGE_VERSION) -
     """Create a fresh SolveIt `CRAFT.ipynb` with managed cells."""
     return new_notebook(
         cells=_build_managed_craft_cells(cfg, version=version),
-        metadata={"litlib_solveit": {"version": 1, "package_version": version}},
+        metadata={"litlib": {"version": 1, "package_version": version}},
     )
 
 
@@ -137,7 +140,7 @@ def merge_craft_notebook(
     remove_managed: bool = False,
     version: str = PACKAGE_VERSION,
 ) -> dict[str, Any]:
-    """Idempotently create, update, or remove ONLY `litlib_solveit` managed cells in `CRAFT.ipynb`.
+    """Idempotently create, update, or remove ONLY `litlib` managed cells in `CRAFT.ipynb`.
 
     User cells in an existing `CRAFT.ipynb` are always preserved untouched (unless `force_overwrite=True`).
     """
@@ -164,7 +167,7 @@ def merge_craft_notebook(
         cfg,
         has_user_autoreload=("%autoreload" in user_code_src),
         has_user_pycachy=("enable_cachy" in user_code_src),
-        has_user_load_ext=("litlib_solveit" in user_code_src),
+        has_user_load_ext=("%load_ext litlib" in user_code_src),
         version=version,
     )
     managed_by_role = {_managed_role(c): c for c in new_managed}
@@ -193,8 +196,8 @@ def merge_craft_notebook(
         updated_cells.append(managed_by_role["guide"])
 
     nb.cells = updated_cells
-    nb.metadata.setdefault("litlib_solveit", {})
-    nb.metadata["litlib_solveit"]["package_version"] = version
+    nb.metadata.setdefault("litlib", {})
+    nb.metadata["litlib"]["package_version"] = version
 
     # Only rewrite `CRAFT.ipynb` and report "updated" when something actually changed!
     def _cell_fp(cells: list[NotebookNode]) -> list[tuple[str, str, dict[str, Any]]]:
@@ -217,7 +220,7 @@ def merge_craft_notebook(
 
 
 def sync_craft_on_load(root_dir: Path, cfg: LitlibConfig, *, version: str = PACKAGE_VERSION) -> str:
-    """Called quietly on `%load_ext litlib_solveit`.
+    """Called quietly on `%load_ext litlib`.
 
     - If workspace has unedited managed `CRAFT.ipynb` cells from an older package version: auto-update
       ONLY those cells in-place (preserving user cells AND hand-edited managed cells) and return `"synced"`.
@@ -305,7 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--no-autoreload", action="store_true", help="Omit %autoreload 2 from CRAFT.ipynb")
     p_init.add_argument("--no-pycachy", action="store_true", help="Omit pycachy enable_cachy() from CRAFT.ipynb")
     p_init.add_argument("--force-craft", action="store_true", help="Overwrite entire CRAFT.ipynb instead of merging managed cells")
-    p_init.add_argument("--remove-craft", action="store_true", help="Remove only litlib_solveit managed cells from CRAFT.ipynb")
+    p_init.add_argument("--remove-craft", action="store_true", help="Remove only litlib managed cells from CRAFT.ipynb")
     p_init.add_argument("--reset-config", action="store_true", help="Reset .litlib.toml back to package defaults")
     p_init.add_argument("--verbose", "--json", dest="verbose", action="store_true", help="Print full JSON details")
 
@@ -339,13 +342,13 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, indent=2))
         elif args.remove_craft:
             n_rem = res["craft"].get("removed", 0)
-            print(f"litlib_solveit: removed {n_rem} managed cell(s) from CRAFT.ipynb")
+            print(f"litlib: removed {n_rem} managed cell(s) from CRAFT.ipynb")
         else:
             craft = res["craft"]
             s = res["settings"]
             n_nb = res["indexed_notebooks"]
             nb_lbl = f"{n_nb} existing notebook(s) indexed" if n_nb else "0 existing notebooks"
-            lines = [f"litlib_solveit ready (using ./{s['notebooks_dir']} — {nb_lbl})"]
+            lines = [f"litlib ready (using ./{s['notebooks_dir']} — {nb_lbl})"]
             action = craft["action"]
             if action != "unchanged":
                 verb = {"created": "Created", "overwritten": "Overwrote", "merged": "Merged into", "updated": "Updated"}.get(

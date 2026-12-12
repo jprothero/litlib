@@ -1,4 +1,4 @@
-# `litlib_solveit` — SolveIt Live Verification & Handoff Guide
+# `litlib` — SolveIt Live Verification & Handoff Guide
 
 This package implements MVP1 of `litlib` specifically for **SolveIt** (`solve.it.com`): **pure Python, zero browser extensions, ~900 LOC across 6 modules**, built directly on IPython's `input_transformers_post`, `CRAFT.ipynb`, and `dialoghelper.core`.
 
@@ -11,15 +11,15 @@ Use this guide directly inside SolveIt (with SolveIt's AI!) to verify the live `
 In a SolveIt terminal (inside `/app/data` or your project folder):
 
 ```bash
-git clone <your-private-repo-url> litlib_solveit
-pip install -e ./litlib_solveit
+git clone https://github.com/jprothero/litlib.git
+pip install -e ./litlib
 litlib init
 ```
 
-`litlib init .` creates:
+`litlib init` creates:
 - `notebooks/` — folder-as-namespace root (`notebooks/A/B.ipynb` ↔ `$A.B(...)`).
 - `.litlib.toml` — workspace config (`inputs_style`, `autoreload`, `pycachy`).
-- `CRAFT.ipynb` — SolveIt folder-level startup dialog enabling `%autoreload 2`, `pycachy` (`enable_cachy()`), `%load_ext litlib_solveit`, and a short AI prompt note. Pass `--no-autoreload` or `--no-pycachy` to omit either.
+- `CRAFT.ipynb` — SolveIt folder-level startup dialog enabling `%autoreload 2`, `pycachy` (`enable_cachy()`), `%load_ext litlib`, and a short AI prompt note. Pass `--no-autoreload` or `--no-pycachy` to omit either.
 
 ---
 
@@ -27,12 +27,12 @@ litlib init
 
 | File | Role |
 |---|---|
-| `src/litlib_solveit/config.py` | `.litlib.toml` loader/saver + `JUPYGATE_ROOT` detection. |
-| `src/litlib_solveit/transform.py` | `input_transformers_post`: `$foo(...)`, `$!foo(...)`, `$"query"` / `$prefix."query"`, `# inputs:` / `%inputs` / `%%inputs`, `%return`, `%revert`, `%litlib_config`. |
-| `src/litlib_solveit/resolver.py` | `notebooks/` resolver, lossless `.ipynb` ↔ SolveIt message codec (`metadata["solveit"]`), and nbdev-style compiler (`.litlib_cache/compiled/`). |
-| `src/litlib_solveit/index.py` | Weighted BM25 + subtoken late-interaction MaxSim (zero deps) over `notebooks/**/*.ipynb` + HTML search card + `litlib_search` & `litlib_read`. |
-| `src/litlib_solveit/runtime.py` | `DialogHelperBridge` + `LitlibRuntime`: compiled execution, auto-unfold on error, strict in-place `ip.user_ns` frame stack, `post_run_cell` fold/delete, crash checkpoint. |
-| `src/litlib_solveit/cli.py` | `litlib init`, `litlib search`, `litlib index`. |
+| `src/litlib/config.py` | `.litlib.toml` loader/saver + local workspace root detection. |
+| `src/litlib/transform.py` | `input_transformers_cleanup`: `$foo(...)`, `$!foo(...)`, `$"query"` / `$prefix."query"`, `# inputs:` / `%inputs` / `%%inputs`, `%return`, `%revert`, `%litlib_config`. |
+| `src/litlib/resolver.py` | `notebooks/` resolver, lossless `.ipynb` ↔ SolveIt message codec (`metadata["solveit"]`), and nbdev-style compiler (`.litlib_cache/compiled/`). |
+| `src/litlib/index.py` | Weighted BM25 + subtoken late-interaction MaxSim (zero deps) over `notebooks/**/*.ipynb` + HTML search card + `litlib_search` & `litlib_read`. |
+| `src/litlib/runtime.py` | `DialogHelperBridge` + `LitlibRuntime`: compiled execution, auto-unfold on error, strict in-place `ip.user_ns` frame stack, `post_run_cell` cleanup, crash checkpoint. |
+| `src/litlib/cli.py` | `litlib init`, `litlib search`, `litlib index`. |
 
 ---
 
@@ -72,7 +72,7 @@ In `index.py::SearchResults._repr_html_()`, `dialog_link(rel_path)` is used as a
 - **If `dialog_link` returns a full HTML `<a>` tag or FastHTML `FT` element instead of a raw URL string,** either render it directly in `_repr_html_()` or extract its `href`.
 
 ### Check 4 — `CRAFT.ipynb` SolveIt cell format
-SolveIt stores dialogs as `.ipynb` with SolveIt-specific cell metadata. Verify that opening a new dialog inside `/app/data` auto-executes our generated `CRAFT.ipynb` (loading `%autoreload 2`, `pycachy`, and `%load_ext litlib_solveit`) and injects the note into SolveIt's AI context. If SolveIt requires a top-level metadata key on `CRAFT.ipynb`, copy it from a SolveIt-created `CRAFT.ipynb` into `cli.py::build_craft_notebook()`.
+SolveIt stores dialogs as `.ipynb` with SolveIt-specific cell metadata. Verify that opening a new dialog auto-executes our generated `CRAFT.ipynb` (loading `%autoreload 2`, `pycachy`, and `%load_ext litlib`) and injects the note into SolveIt's AI context. If SolveIt requires a top-level metadata key on `CRAFT.ipynb`, copy it from a SolveIt-created `CRAFT.ipynb` into `cli.py::build_craft_notebook()`.
 
 ### Check 5 — Compare `&litlib_read` vs SolveIt's built-in `view_dlg`
 `litlib_read("stats.zscore")` is a tiny dotted-name convenience wrapper around `notebooks/stats/zscore.ipynb`. Test whether you prefer keeping `&litlib_read` or just pointing SolveIt's AI at `view_dlg` (since `litlib_search` already prints the exact `notebooks/...ipynb` path!).

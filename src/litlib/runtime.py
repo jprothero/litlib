@@ -15,9 +15,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from litlib_solveit.config import LitlibConfig, detect_workspace_root, load_config, save_config
-from litlib_solveit.index import NotebookIndex, SearchResults, read_subnotebook_markdown
-from litlib_solveit.resolver import (
+from litlib.config import LitlibConfig, detect_workspace_root, load_config, save_config
+from litlib.index import NotebookIndex, SearchResults, read_subnotebook_markdown
+from litlib.resolver import (
     compile_notebook,
     extract_notebook_signature,
     load_compiled_entry,
@@ -27,7 +27,7 @@ from litlib_solveit.resolver import (
     resolve_notebook_path,
     write_notebook,
 )
-from litlib_solveit.transform import ParsedInputs, parse_inputs_cell, parse_inputs_spec, transform_source
+from litlib.transform import ParsedInputs, parse_inputs_cell, parse_inputs_spec, transform_source
 
 _IPYTHON_HISTORY_RE = re.compile(r"^(_i?\d*|__|___|In|Out)$")
 

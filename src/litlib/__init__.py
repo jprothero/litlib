@@ -1,4 +1,4 @@
-"""`litlib_solveit` — minimal literate sub-notebook composition for SolveIt."""
+"""`litlib` — minimal literate sub-notebook composition for SolveIt."""
 
 from __future__ import annotations
 
@@ -6,11 +6,11 @@ import importlib
 import sys
 from typing import Any
 
-from litlib_solveit.config import PACKAGE_VERSION as __version__
-from litlib_solveit.config import LitlibConfig, load_config, save_config
-from litlib_solveit.index import NotebookIndex, SearchHit, SearchResults
-from litlib_solveit.runtime import LitlibRuntime
-from litlib_solveit.transform import ipython_input_transformer, transform_source
+from litlib.config import PACKAGE_VERSION as __version__
+from litlib.config import LitlibConfig, load_config, save_config
+from litlib.index import NotebookIndex, SearchHit, SearchResults
+from litlib.runtime import LitlibRuntime
+from litlib.transform import ipython_input_transformer, transform_source
 
 __all__ = [
     "__version__",
@@ -27,12 +27,12 @@ __all__ = [
 ]
 
 _SUBMODULE_ORDER = (
-    "litlib_solveit.config",
-    "litlib_solveit.transform",
-    "litlib_solveit.resolver",
-    "litlib_solveit.index",
-    "litlib_solveit.runtime",
-    "litlib_solveit.cli",
+    "litlib.config",
+    "litlib.transform",
+    "litlib.resolver",
+    "litlib.index",
+    "litlib.runtime",
+    "litlib.cli",
 )
 _RELOAD_ON_NEXT_LOAD = False
 
@@ -47,10 +47,10 @@ def _reload_submodules() -> None:
         if mod is not None:
             importlib.reload(mod)
 
-    from litlib_solveit import config as _cfg
-    from litlib_solveit import index as _idx
-    from litlib_solveit import runtime as _rt
-    from litlib_solveit import transform as _tf
+    from litlib import config as _cfg
+    from litlib import index as _idx
+    from litlib import runtime as _rt
+    from litlib import transform as _tf
 
     __version__ = _cfg.PACKAGE_VERSION
     LitlibConfig, load_config, save_config = _cfg.LitlibConfig, _cfg.load_config, _cfg.save_config
@@ -118,11 +118,11 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
 
     # Auto-sync managed CRAFT.ipynb cells on version upgrade; gently notify if workspace isn't initialized yet
     try:
-        from litlib_solveit.cli import sync_craft_on_load
+        from litlib.cli import sync_craft_on_load
 
         status = sync_craft_on_load(rt.root_dir, rt.config, version=__version__)
         if status == "needs_init":
-            print("litlib_solveit: run `litlib init` in this folder to set up notebooks/, .litlib.toml, and CRAFT.ipynb.")
+            print("litlib: run `litlib init` in this folder to set up notebooks/, .litlib.toml, and CRAFT.ipynb.")
     except Exception:
         pass
 
