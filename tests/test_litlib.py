@@ -1163,6 +1163,27 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     assert "$scale(xs, x=1)" in dh.msgs[-3]["content"]
     ip.run_cell("%revert")
 
+    # `$!fn(xs, factor=2)` upgrades `(xs, factor)` -> `(xs, factor=2)` when `factor` had no default,
+    # while `$!scale(xs, factor=10)` preserves an existing default `factor=2`!
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return [x * factor for x in xs]"}], inputs_spec="xs, factor"),
+        tmp_path / "notebooks" / "no_dflt.ipynb",
+    )
+    m_up = dh.add_msg("$!no_dflt(xs, factor=2)", msg_type="code")
+    dh.current_id = m_up
+    ip.run_cell("$!no_dflt(xs, factor=2)")
+    assert "$no_dflt(xs, factor=2)" in dh.msgs[-2]["content"]
+    dh.current_id = dh.msgs[-1]["id"]
+    ip.run_cell("%return [x * factor for x in xs]")
+    assert ip.run_cell("$no_dflt([1, 2])") == [2, 4]
+
+    m_dbg = dh.add_msg("$!no_dflt(xs, factor=10)", msg_type="code")
+    dh.current_id = m_dbg
+    ip.run_cell("$!no_dflt(xs, factor=10)")
+    assert "$no_dflt(xs, factor=2)" in dh.msgs[-2]["content"]
+    assert ip.user_ns["factor"] == 10
+    ip.run_cell("%revert")
+
     # 5. Type annotation check catches wrong type at call boundary without unfolding,
     #    and `# inputs:` sharing a cell with body code preserves lines 2+ on `$!` arity mismatch!
     nb_p = tmp_path / "notebooks" / "combo.ipynb"

@@ -682,6 +682,7 @@ class LitlibRuntime:
         existing_inputs: ParsedInputs | None,
         arg_names: tuple[str, ...],
         kw_literals: tuple[str, ...] = (),
+        explicit_edit: bool = False,
     ) -> tuple[dict[str, Any], str, bool]:
         """Bind call arguments into `(inputs_dict, inputs_spec_str, sig_changed)` for Mode A unfolding."""
         kw_literal_set = set(kw_literals)
@@ -702,6 +703,23 @@ class LitlibRuntime:
             try:
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
+                if explicit_edit and kw_literal_set:
+                    # If an explicit `$!fn(xs, factor=2)` supplies a literal default for a param that
+                    # currently has no default, adopt it cleanly (without clobbering existing defaults).
+                    upgraded: list[tuple[str, str | None, str | None]] = []
+                    added_default = False
+                    for p in existing_inputs.params:
+                        dflt = p.default_expr
+                        if dflt is None and p.name in kw_literal_set and p.name in kwargs:
+                            inferred = self._infer_literal_default(kwargs[p.name])
+                            if inferred is not None:
+                                dflt = inferred
+                                added_default = True
+                        upgraded.append((p.name, p.annotation, dflt))
+                    if added_default:
+                        new_spec = self._format_valid_signature(upgraded)
+                        if new_spec != existing_inputs.raw_spec:
+                            return dict(bound.arguments), new_spec, True
                 return dict(bound.arguments), existing_inputs.raw_spec, False
             except TypeError:
                 # Call signature changed (e.g. `$!step2()` with 0 args when `step2` had `# inputs: a`):
@@ -1100,7 +1118,12 @@ class LitlibRuntime:
         existing_nb = read_notebook(nb_path) if is_edit and nb_path.is_file() else None
         existing_inputs, _ = extract_notebook_signature(existing_nb) if existing_nb is not None else (None, None)
         inputs_bound, inputs_spec, sig_changed = self._bind_arguments(
-            args, kwargs, existing_inputs=existing_inputs, arg_names=arg_names, kw_literals=kw_literals
+            args,
+            kwargs,
+            existing_inputs=existing_inputs,
+            arg_names=arg_names,
+            kw_literals=kw_literals,
+            explicit_edit=explicit_edit,
         )
 
         caller_msgid = await self.dh.current_msgid()
