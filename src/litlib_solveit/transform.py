@@ -264,7 +264,7 @@ def _extract_positional_arg_names(args_src: str) -> tuple[str, ...]:
     return tuple(names)
 
 
-def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None) -> str:
+def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_edit: bool = False) -> str:
     """Rewrite `$name(...)`, `$!name(...)`, `$"query"`, and `$prefix."query"` outside strings/comments."""
     out: list[str] = []
     i = 0
@@ -328,10 +328,10 @@ def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None) -> str
             close_idx = _scan_balanced_parens(code, ws)
             if close_idx != -1:
                 inner_raw = code[ws + 1 : close_idx]
-                inner_rewritten = _rewrite_dollar_exprs(inner_raw).strip()
+                inner_rewritten = _rewrite_dollar_exprs(inner_raw, strip_edit=strip_edit).strip()
                 arg_names = _extract_positional_arg_names(inner_raw)
                 extras: list[str] = []
-                if is_edit:
+                if is_edit and not strip_edit:
                     extras.append("_edit=True")
                 if assign_target and not used_assign:
                     extras.append(f"_assign={assign_target!r}")
@@ -372,7 +372,7 @@ def _rewrite_config_line(rest: str) -> str:
     return f"__litlib__.configure({', '.join(kwargs)})"
 
 
-def transform_source(source: str) -> str:
+def transform_source(source: str, *, strip_edit: bool = False) -> str:
     """Transform a SolveIt / IPython code cell into executable Python."""
     if not source:
         return source
@@ -411,7 +411,7 @@ def transform_source(source: str) -> str:
         # `%return ...`
         ret = parse_return_line(body)
         if ret is not None:
-            expr_rw = _rewrite_dollar_exprs(ret.expr)
+            expr_rw = _rewrite_dollar_exprs(ret.expr, strip_edit=strip_edit)
             kwargs: list[str] = []
             if ret.on_return:
                 kwargs.append(f"on_return={ret.on_return!r}")
@@ -442,11 +442,11 @@ def transform_source(source: str) -> str:
         if m_assign and not indent:
             target = m_assign.group("target")
             rhs = m_assign.group("rhs")
-            out_lines.append(f"{target} = {_rewrite_dollar_exprs(rhs, assign_target=target)}{nl}")
+            out_lines.append(f"{target} = {_rewrite_dollar_exprs(rhs, assign_target=target, strip_edit=strip_edit)}{nl}")
             continue
 
         if "$" in body:
-            out_lines.append(_rewrite_dollar_exprs(body) + nl)
+            out_lines.append(_rewrite_dollar_exprs(body, strip_edit=strip_edit) + nl)
         else:
             out_lines.append(line)
 

@@ -348,7 +348,7 @@ def compile_notebook(
             # Rewrite `%return expr` into native Python `return (expr)`
             ret = parse_return_line(ln)
             if ret is not None:
-                expr_rw = transform_source(ret.expr).strip()
+                expr_rw = transform_source(ret.expr, strip_edit=True).strip()
                 indent = ln[: len(ln) - len(ln.lstrip())]
                 cleaned.append(f"{indent}return ({expr_rw})")
                 continue
@@ -357,7 +357,7 @@ def compile_notebook(
         block_raw = "\n".join(cleaned).strip()
         if not block_raw:
             continue
-        block_rw = transform_source(block_raw)
+        block_rw = transform_source(block_raw, strip_edit=True)
         body_blocks.append(f"# --- cell {idx} ---\n{block_rw}")
 
     params_list = [p.format_param() for p in (parsed_in.params if parsed_in else ())]

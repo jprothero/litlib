@@ -564,8 +564,8 @@ class LitlibRuntime:
         *,
         existing_inputs: ParsedInputs | None,
         arg_names: tuple[str, ...],
-    ) -> tuple[dict[str, Any], str]:
-        """Bind call arguments into `(inputs_dict, inputs_spec_str)` for Mode A unfolding."""
+    ) -> tuple[dict[str, Any], str, bool]:
+        """Bind call arguments into `(inputs_dict, inputs_spec_str, sig_changed)` for Mode A unfolding."""
         if existing_inputs is not None and existing_inputs.params:
             # Build a real Python signature so positional/keyword/default binding matches Python exactly
             sig_params: list[inspect.Parameter] = []
@@ -583,30 +583,50 @@ class LitlibRuntime:
             try:
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
-                return dict(bound.arguments), existing_inputs.raw_spec
+                return dict(bound.arguments), existing_inputs.raw_spec, False
             except TypeError:
-                # Fallback if signature drifted from call args: bind positionally + kwargs so user can fix it inline!
+                # Call signature changed (e.g. `$!step2()` with 0 args when `step2` had `# inputs: a`):
+                # rebuild inputs from the new call args while preserving annotations for matching param names.
+                existing_by_name = {p.name: p for p in existing_inputs.params}
                 out: dict[str, Any] = {}
+                used: set[str] = set()
                 for idx, val in enumerate(args):
-                    nm = existing_inputs.params[idx].name if idx < len(existing_inputs.params) else f"arg{idx}"
+                    if idx < len(arg_names) and arg_names[idx]:
+                        cand = arg_names[idx]
+                    elif idx < len(existing_inputs.params):
+                        cand = existing_inputs.params[idx].name
+                    else:
+                        cand = f"arg{idx}"
+                    nm = cand
+                    suffix = 1
+                    while nm in used:
+                        nm = f"{cand}_{suffix}"
+                        suffix += 1
+                    used.add(nm)
                     out[nm] = val
                 out.update(kwargs)
-                return out, ", ".join(out.keys())
+                spec_parts = [
+                    existing_by_name[k].format_param() if k in existing_by_name else k
+                    for k in out.keys()
+                ]
+                return out, ", ".join(spec_parts), True
 
         bound_map: dict[str, Any] = {}
-        used: set[str] = set()
+        used_new: set[str] = set()
         for idx, val in enumerate(args):
             cand = arg_names[idx] if idx < len(arg_names) and arg_names[idx] else f"arg{idx}"
             nm = cand
             suffix = 1
-            while nm in used:
+            while nm in used_new:
                 nm = f"{cand}_{suffix}"
                 suffix += 1
-            used.add(nm)
+            used_new.add(nm)
             bound_map[nm] = val
         for k, v in kwargs.items():
             bound_map[k] = v
-        return bound_map, ", ".join(bound_map.keys())
+        # If an existing notebook had 0 inputs (`# inputs:`) and is now called with args, mark sig_changed!
+        sig_changed = bool(bound_map) and (existing_inputs is not None)
+        return bound_map, ", ".join(bound_map.keys()), sig_changed
 
     def call(
         self,
@@ -807,7 +827,7 @@ class LitlibRuntime:
     ) -> _LitlibCard:
         existing_nb = read_notebook(nb_path) if is_edit and nb_path.is_file() else None
         existing_inputs, _ = extract_notebook_signature(existing_nb) if existing_nb is not None else (None, None)
-        inputs_bound, inputs_spec = self._bind_arguments(
+        inputs_bound, inputs_spec, sig_changed = self._bind_arguments(
             args, kwargs, existing_inputs=existing_inputs, arg_names=arg_names
         )
 
@@ -854,12 +874,20 @@ class LitlibRuntime:
             anchor = header_msgid
 
             if existing_nb is not None:
-                # Dump the exact literate cells & outputs from `notebooks/<call_name>.ipynb`
+                # Dump the exact literate cells & outputs from `notebooks/<call_name>.ipynb`.
+                # If the call signature changed (e.g. `$!step2()` with 0 args when `step2` had `# inputs: a`),
+                # update the unfolded inputs cell automatically to match the new call arguments.
                 first_code_mid: str | None = None
                 first_body_mid: str | None = None
+                updated_inputs = False
                 for cell_msg in notebook_to_messages(existing_nb):
+                    cell_content = cell_msg["content"]
+                    is_in_cell = cell_msg["msg_type"] == "code" and parse_inputs_cell(cell_content) is not None
+                    if is_in_cell and sig_changed and not updated_inputs:
+                        cell_content = self._format_inputs_cell(inputs_spec)
+                        updated_inputs = True
                     mid = await self.dh.add_msg(
-                        cell_msg["content"],
+                        cell_content,
                         msg_type=cell_msg["msg_type"],
                         msgid=anchor,
                         position="after",
@@ -870,13 +898,13 @@ class LitlibRuntime:
                         o_collapsed=cell_msg["o_collapsed"],
                         heading_collapsed=cell_msg["heading_collapsed"],
                         pinned=cell_msg["pinned"],
-                        meta={"litlib_frame": fid, "litlib_role": "body"},
+                        meta={"litlib_frame": fid, "litlib_role": "inputs" if is_in_cell else "body"},
                     )
                     inserted.append(mid)
                     if cell_msg["msg_type"] == "code":
                         if first_code_mid is None:
                             first_code_mid = mid
-                        if first_body_mid is None and parse_inputs_cell(cell_msg["content"]) is None:
+                        if first_body_mid is None and not is_in_cell:
                             first_body_mid = mid
                     anchor = mid
                 focus_msgid = first_body_mid or first_code_mid or header_msgid
@@ -1057,21 +1085,8 @@ class LitlibRuntime:
                     await self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
 
             if (frame.direct_parent_return or frame.replay_caller) and frame.caller_msgid:
-                # If returning from an explicit `$!child` inside a parent frame (e.g. `%return $!step2()` inside `$!step1()`),
-                # drop the one-shot `!` from the parent cell so saving `step1.ipynb` stores clean `$step2()`.
-                if frame.explicit_edit and has_parent_frame:
-                    try:
-                        cmsg = await self.dh._acall("read_msg", n=0, relative=True, id=frame.caller_msgid)
-                        old_src = str((cmsg or {}).get("content") or "")
-                        names_to_clean = dict.fromkeys(n for n in (frame.raw_call_name, frame.call_name) if n)
-                        new_src = old_src
-                        for nm in names_to_clean:
-                            new_src = re.sub(rf"\$!({re.escape(nm)})(?=[ \t]*\()", r"$\1", new_src)
-                        if new_src != old_src:
-                            await self.dh.update_msg(frame.caller_msgid, content=new_src)
-                    except Exception:
-                        pass
-
+                # Preserve `$!child` verbatim in literate notebooks (compiled `$parent()` ignores `!`,
+                # while `$!parent()` keeps `$!child` so edit mode propagates cleanly!).
                 if frame.direct_parent_return and self._frame_stack:
                     # Directly complete the parent frame's `%return $child()` right inside this post-run loop
                     # (zero `run_cells` round-trip, works to arbitrary nesting depth!).

@@ -738,8 +738,53 @@ def test_nested_return_explicit_edit_chains_back_to_parent(tmp_path: Path) -> No
     assert dh.run_cells_calls == []
     assert ip.user_ns["res"] == 42
 
-    # Saved `step1.ipynb` and `step2.ipynb` had `!` stripped, so `$step1()` runs directly & returns 42!
+    # Saved `step1.ipynb` and `step2.ipynb` PRESERVE `%return $!step2()` / `%return $!step3()` for future `$!edit`,
+    # while compiled `$step1()` strips `_edit=True` and returns 42 directly without unfolding!
+    s1_msgs = notebook_to_messages(read_notebook(tmp_path / "notebooks" / "step1.ipynb"))
+    assert s1_msgs[-1]["content"] == "%return $!step2()"
     assert ip.run_cell("$step1()") == 42
+
+
+def test_edit_updates_mismatched_inputs_and_preserves_matching_defaults(tmp_path: Path) -> None:
+    """`$!fn()` updates `# inputs:` when call signature mismatches, and preserves annotations/defaults when it binds."""
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+
+    # 1. `step_a` previously took `# inputs: a` -> calling `$!step_a()` with 0 args updates inputs cell to `# inputs:`
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "code", "content": "# inputs: a"},
+                {"msg_type": "code", "content": "%return 99"},
+            ]
+        ),
+        tmp_path / "notebooks" / "step_a.ipynb",
+    )
+    m1 = dh.add_msg("$!step_a()", msg_type="code")
+    dh.current_id = m1
+    ip.run_cell("$!step_a()")
+    assert dh.msgs[2]["content"] == "# inputs:"
+    ret1 = dh.msgs[-1]
+    dh.current_id = ret1["id"]
+    assert ip.run_cell("%return 99") == 99
+    # Now plain `$step_a()` works with 0 args without TypeError!
+    assert ip.run_cell("$step_a()") == 99
+
+    # 2. `step_def` has `# inputs: a: int, b: int = 10` -> calling `$!step_def(5)` binds cleanly & preserves defaults/types
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "code", "content": "# inputs: a: int, b: int = 10"},
+                {"msg_type": "code", "content": "%return a + b"},
+            ]
+        ),
+        tmp_path / "notebooks" / "step_def.ipynb",
+    )
+    m2 = dh.add_msg("$!step_def(5)", msg_type="code")
+    dh.current_id = m2
+    ip.run_cell("$!step_def(5)")
+    assert dh.msgs[-2]["content"] == "# inputs: a: int, b: int = 10"
+    assert ip.user_ns["a"] == 5 and ip.user_ns["b"] == 10
+    ip.run_cell("%litlib_abort")
 
 
 
