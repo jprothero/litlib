@@ -1,0 +1,63 @@
+"""`litlib_solveit` — minimal literate sub-notebook composition for SolveIt."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from litlib_solveit.config import LitlibConfig, load_config, save_config
+from litlib_solveit.index import NotebookIndex, SearchHit, SearchResults
+from litlib_solveit.runtime import LitlibRuntime
+from litlib_solveit.transform import ipython_input_transformer, transform_source
+
+__all__ = [
+    "LitlibConfig",
+    "LitlibRuntime",
+    "NotebookIndex",
+    "SearchHit",
+    "SearchResults",
+    "load_config",
+    "save_config",
+    "transform_source",
+    "load_ipython_extension",
+    "unload_ipython_extension",
+]
+
+
+def load_ipython_extension(ip: Any) -> LitlibRuntime:
+    """Register `$` / `$!` / `$"..."` / `%return` transform, Mode A runtime, and `&litlib_*` AI tools."""
+    # Avoid duplicate transformer registration on `%reload_ext litlib_solveit`
+    if ipython_input_transformer not in ip.input_transformers_post:
+        ip.input_transformers_post.append(ipython_input_transformer)
+
+    rt = LitlibRuntime(ip=ip)
+    rt.register_post_run_hook()
+
+    def litlib_search(query: str, prefix: str = "", top_k: int = 6) -> str:
+        """Search reusable sub-notebooks under `notebooks/` by intent, name, or folder prefix."""
+        return rt.search(query, prefix=prefix, top_k=top_k).to_markdown()
+
+    def litlib_read(name: str) -> str:
+        """Read a sub-notebook by its dotted `$` name (e.g. `stats.zscore`)."""
+        return rt.read(name)
+
+    ip.user_ns["__litlib__"] = rt
+    ip.user_ns["litlib_search"] = litlib_search
+    ip.user_ns["litlib_read"] = litlib_read
+    # Re-snapshot baseline AFTER injecting our globals so strict Mode A isolation preserves them
+    rt.snapshot_baseline_ns()
+    return rt
+
+
+def unload_ipython_extension(ip: Any) -> None:
+    if ipython_input_transformer in ip.input_transformers_post:
+        ip.input_transformers_post.remove(ipython_input_transformer)
+    rt = ip.user_ns.pop("__litlib__", None)
+    if isinstance(rt, LitlibRuntime):
+        events = getattr(ip, "events", None)
+        if events is not None and hasattr(events, "unregister"):
+            try:
+                events.unregister("post_run_cell", rt._on_post_run_cell)
+            except Exception:
+                pass
+    ip.user_ns.pop("litlib_search", None)
+    ip.user_ns.pop("litlib_read", None)

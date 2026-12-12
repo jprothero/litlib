@@ -1,0 +1,525 @@
+"""Comprehensive unit tests for `litlib_solveit` (transform, compiler, index, Mode A runtime, CLI)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from litlib_solveit import (
+    LitlibConfig,
+    LitlibRuntime,
+    NotebookIndex,
+    load_config,
+    load_ipython_extension,
+    transform_source,
+    unload_ipython_extension,
+)
+from litlib_solveit.cli import main as cli_main
+from litlib_solveit.resolver import (
+    compile_notebook,
+    load_compiled_entry,
+    messages_to_notebook,
+    notebook_to_messages,
+    read_notebook,
+    resolve_notebook_path,
+    write_notebook,
+)
+from litlib_solveit.transform import parse_inputs_cell, parse_return_line
+
+
+# ---------------------------------------------------------------------------
+# Faithful mock SolveIt `dialoghelper.core` + IPython shell for Mode A tests
+# ---------------------------------------------------------------------------
+
+
+class _MockEvents:
+    def __init__(self) -> None:
+        self._hooks: dict[str, list[Any]] = {}
+
+    def register(self, event: str, fn: Any) -> None:
+        self._hooks.setdefault(event, []).append(fn)
+
+    def unregister(self, event: str, fn: Any) -> None:
+        if event in self._hooks and fn in self._hooks[event]:
+            self._hooks[event].remove(fn)
+
+    def trigger(self, event: str) -> None:
+        for fn in list(self._hooks.get(event, [])):
+            fn(None)
+
+
+class MockIPython:
+    def __init__(self) -> None:
+        self.input_transformers_post: list[Any] = []
+        self.events = _MockEvents()
+        # Simulate SolveIt pre-populated helpers in `user_ns`
+        self.user_ns: dict[str, Any] = {
+            "__builtins__": __builtins__,
+            "add_msg": lambda *a, **kw: None,
+            "Path": Path,
+            "bash": lambda cmd: cmd,
+        }
+
+    def run_cell(self, raw_source: str) -> Any:
+        code = raw_source
+        for tf in self.input_transformers_post:
+            code = "".join(tf(code.splitlines(keepends=True)))
+        # Execute statements, returning last expression value like IPython
+        import ast
+
+        tree = ast.parse(code, mode="exec")
+        last_val = None
+        if tree.body and isinstance(tree.body[-1], ast.Expr):
+            expr = ast.Expression(tree.body.pop().value)
+            if tree.body:
+                exec(compile(tree, "<cell>", "exec"), self.user_ns, self.user_ns)
+            last_val = eval(compile(expr, "<cell>", "eval"), self.user_ns, self.user_ns)
+        else:
+            exec(compile(tree, "<cell>", "exec"), self.user_ns, self.user_ns)
+        self.events.trigger("post_run_cell")
+        return last_val
+
+
+class MockDialogHelper:
+    """In-memory replica of SolveIt's `dialoghelper.core` with exact probed signatures."""
+
+    def __init__(self) -> None:
+        self.msgs: list[dict[str, Any]] = []
+        self._counter = 0
+        self.current_id: str | None = None
+
+    def _next_id(self) -> str:
+        self._counter += 1
+        return f"m{self._counter:03d}"
+
+    def _find_idx(self, mid: str | None) -> int:
+        if mid is None:
+            return len(self.msgs) - 1
+        for i, m in enumerate(self.msgs):
+            if m["id"] == mid:
+                return i
+        return len(self.msgs) - 1
+
+    def read_msg(self, n: int = -1, relative: bool = True, id: str | None = None, **_kw: Any) -> dict[str, Any] | None:
+        if id is not None:
+            for m in self.msgs:
+                if m["id"] == id:
+                    return dict(m)
+            return None
+        if relative and n == 0 and self.current_id:
+            return self.read_msg(id=self.current_id)
+        if not self.msgs:
+            return None
+        return dict(self.msgs[-1])
+
+    def find_msgs(self, include_output: bool = True, include_meta: bool = True, include_skipped: bool = False, **_kw: Any) -> list[dict[str, Any]]:
+        del include_output, include_meta
+        out = []
+        for m in self.msgs:
+            if not include_skipped and m.get("skipped"):
+                continue
+            out.append(dict(m))
+        return out
+
+    def add_msg(
+        self,
+        content: str,
+        msg_type: str = "note",
+        msgid: str | None = None,
+        position: str = "after",
+        dname: str = "",
+        output: str = "",
+        exported: int = 0,
+        skipped: int = 0,
+        i_collapsed: int = 0,
+        o_collapsed: int = 0,
+        heading_collapsed: int = 0,
+        pinned: int = 0,
+        bookmark: int = 0,
+    ) -> str:
+        del dname, bookmark
+        mid = self._next_id()
+        rec = {
+            "id": mid,
+            "content": content,
+            "msg_type": msg_type,
+            "output": output,
+            "exported": int(bool(exported)),
+            "skipped": int(bool(skipped)),
+            "i_collapsed": int(bool(i_collapsed)),
+            "o_collapsed": int(bool(o_collapsed)),
+            "heading_collapsed": int(bool(heading_collapsed)),
+            "pinned": int(bool(pinned)),
+            "meta": {},
+        }
+        if not self.msgs or msgid is None:
+            self.msgs.append(rec)
+        else:
+            idx = self._find_idx(msgid)
+            ins = idx + 1 if position == "after" else idx
+            self.msgs.insert(ins, rec)
+        return mid
+
+    def update_msg(
+        self,
+        id: str | None = None,
+        *,
+        content: str | None = None,
+        msg_type: str | None = None,
+        output: str | None = None,
+        exported: int | None = None,
+        skipped: int | None = None,
+        i_collapsed: int | None = None,
+        o_collapsed: int | None = None,
+        heading_collapsed: int | None = None,
+        pinned: int | None = None,
+        meta: dict[str, Any] | None = None,
+        mergemeta: dict[str, Any] | None = None,
+        **_kw: Any,
+    ) -> str:
+        for m in self.msgs:
+            if m["id"] == id:
+                if content is not None:
+                    m["content"] = content
+                if msg_type is not None:
+                    m["msg_type"] = msg_type
+                if output is not None:
+                    m["output"] = output
+                if exported is not None:
+                    m["exported"] = int(bool(exported))
+                if skipped is not None:
+                    m["skipped"] = int(bool(skipped))
+                if i_collapsed is not None:
+                    m["i_collapsed"] = int(bool(i_collapsed))
+                if o_collapsed is not None:
+                    m["o_collapsed"] = int(bool(o_collapsed))
+                if heading_collapsed is not None:
+                    m["heading_collapsed"] = int(bool(heading_collapsed))
+                if pinned is not None:
+                    m["pinned"] = int(bool(pinned))
+                if meta is not None:
+                    m["meta"] = dict(meta)
+                if mergemeta is not None:
+                    m.setdefault("meta", {}).update(mergemeta)
+                return str(id)
+        return ""
+
+    def del_msgs(self, ids: list[str] | str) -> None:
+        id_set = set(ids.split(",") if isinstance(ids, str) else ids)
+        self.msgs = [m for m in self.msgs if m["id"] not in id_set]
+
+    def dialog_link(self, rel_path: str) -> str:
+        return f"/dialog_?name={rel_path}"
+
+
+# ---------------------------------------------------------------------------
+# 1. Transform & Parser Tests
+# ---------------------------------------------------------------------------
+
+
+def test_transform_calls_edits_search_inputs_return_and_safety() -> None:
+    assert (
+        transform_source("res = $clean_pos(raw, limit=5)\n")
+        == "res = __litlib__.call('clean_pos', raw, limit=5, _assign='res', _arg_names=('raw',))\n"
+    )
+    assert (
+        transform_source("$!stats.zscore(xs)\n")
+        == "__litlib__.call('stats.zscore', xs, _edit=True, _arg_names=('xs',))\n"
+    )
+    assert transform_source('$"exact cover"\n') == '__litlib__.search("exact cover")\n'
+    assert transform_source('$stats."zscore norm"\n') == "__litlib__.search(\"zscore norm\", prefix='stats')\n"
+    assert transform_source("%inputs x: int, y = 2\n") == "__litlib__.inputs('x: int, y = 2')\n"
+    assert transform_source("%%inputs\nx: int = 1\ny: str = 'hi'\n") == "__litlib__.inputs(\"x: int = 1, y: str = 'hi'\")\n"
+    assert transform_source("%return out -> list[int]\n") == "__litlib__.emit(out, return_type='list[int]')\n"
+    assert transform_source("%return --delete out\n") == "__litlib__.emit(out, on_return='delete')\n"
+    assert transform_source("%litlib_abort\n") == "__litlib__.abort()\n"
+    assert (
+        transform_source("%litlib_config focus_mode=skip on_return=delete save=true\n")
+        == "__litlib__.configure(focus_mode='skip', on_return='delete', save=True)\n"
+    )
+
+    # Strings, comments, `!shell`, and other `%%` cell magics must stay untouched
+    assert transform_source('s = "$foo(1)"  # $bar(2)\n') == 's = "$foo(1)"  # $bar(2)\n'
+    assert transform_source("!echo $HOME\n") == "!echo $HOME\n"
+    assert transform_source("%%bash\necho $foo(1)\n") == "%%bash\necho $foo(1)\n"
+    assert transform_source("# inputs: x: int, y = 1\n") == "# inputs: x: int, y = 1\n"
+
+    # Both `# inputs:` and `%inputs` / `%%inputs` parse identically
+    p_comment = parse_inputs_cell("# inputs: x: int, y: float = 1.5")
+    p_magic = parse_inputs_cell("%inputs x: int, y: float = 1.5")
+    p_cell = parse_inputs_cell("%%inputs\nx: int\ny: float = 1.5\n")
+    assert p_comment is not None and p_magic is not None and p_cell is not None
+    assert p_comment.signature_str() == p_magic.signature_str() == p_cell.signature_str() == "(x: int, y: float = 1.5)"
+    assert parse_return_line("%return --collapse result -> int").on_return == "collapse"  # type: ignore[union-attr]
+
+
+# ---------------------------------------------------------------------------
+# 2. Resolver, Codec & nbdev-Style Compiler Tests
+# ---------------------------------------------------------------------------
+
+
+def test_resolver_and_nbdev_exported_compiler(tmp_path: Path) -> None:
+    p1, n1 = resolve_notebook_path("stats.zscore", tmp_path)
+    assert n1 == "stats.zscore" and p1 == (tmp_path / "notebooks" / "stats" / "zscore.ipynb").resolve()
+
+    # Bare name from inside `notebooks/stats/driver.ipynb` creates sibling in `notebooks/stats/`
+    p2, n2 = resolve_notebook_path("mean", tmp_path, current_dialog="notebooks/stats/driver.ipynb")
+    assert n2 == "stats.mean" and p2 == (tmp_path / "notebooks" / "stats" / "mean.ipynb").resolve()
+
+    # Save a full literate notebook with notes, prompts, an exploratory/test cell, and `exported=1` core cell
+    side_effect_marker = tmp_path / "should_not_run.txt"
+    nb = messages_to_notebook(
+        [
+            {"msg_type": "note", "content": "Standardize values by z-score."},
+            {"msg_type": "prompt", "content": "Help me normalize a list", "output": "Sure, subtract the mean!"},
+            {"msg_type": "code", "content": "# inputs: xs, scale = 1.0"},
+            {"msg_type": "code", "content": f"from pathlib import Path\nPath({str(side_effect_marker)!r}).write_text('ran')\nassert len(xs) > 0", "exported": 0},
+            {"msg_type": "code", "content": "mu = sum(xs) / len(xs)\nout = [(x - mu) * scale for x in xs]", "exported": 1},
+            {"msg_type": "code", "content": "%return out -> list[float]"},
+        ]
+    )
+    write_notebook(nb, p1)
+
+    # Full literate history round-trips losslessly
+    round_tripped = notebook_to_messages(read_notebook(p1))
+    assert len(round_tripped) == 6
+    assert round_tripped[1]["msg_type"] == "prompt" and "subtract the mean" in round_tripped[1]["output"]
+
+    # Compiled callable runs ONLY exported cells (never the non-exported test/exploratory cell or prompt!)
+    comp = compile_notebook(p1, tmp_path)
+    assert comp.used_exported_filter is True
+    fn = load_compiled_entry(comp)
+    assert fn([1.0, 3.0], scale=2.0) == [-2.0, 2.0]
+    assert not side_effect_marker.exists()
+
+    # Syntax errors are NEVER cached into `.litlib_cache/compiled/`
+    bad_p = tmp_path / "notebooks" / "broken.ipynb"
+    write_notebook(messages_to_notebook([{"msg_type": "code", "content": "def oops(:\n    pass"}]), bad_p)
+    with pytest.raises(SyntaxError):
+        compile_notebook(bad_p, tmp_path)
+    assert not (tmp_path / ".litlib_cache" / "compiled" / "broken.py").exists()
+
+
+# ---------------------------------------------------------------------------
+# 3. Search Index (BM25 + Subtoken Late-Interaction MaxSim) & `litlib_read`
+# ---------------------------------------------------------------------------
+
+
+def test_bm25_subtoken_maxsim_search_and_prefix_filtering(tmp_path: Path) -> None:
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Normalize numeric feature vectors with z-score."},
+                {"msg_type": "code", "content": "# inputs: xs: list[float]"},
+                {"msg_type": "code", "content": "def normalizeZScore(vals):\n    return vals\n%return normalizeZScore(xs)"},
+            ]
+        ),
+        tmp_path / "notebooks" / "stats" / "zscore.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Parse CSV table rows into dicts."},
+                {"msg_type": "code", "content": "# inputs: text: str"},
+                {"msg_type": "code", "content": "%return text.splitlines()"},
+            ]
+        ),
+        tmp_path / "notebooks" / "io" / "parse_csv.ipynb",
+    )
+
+    idx = NotebookIndex(tmp_path)
+    assert idx.refresh() == 2
+
+    # Fuzzy morphological / camelCase query (`normalizing` <-> `normalizeZScore`) matches #1!
+    res = idx.search("normalizing zscore", link_fn=lambda p: f"/d/{p}")
+    assert res and res[0].call_name == "stats.zscore"
+    assert res[0].maxsim_score > 0.7
+    assert "Open ↗" in res._repr_html_()
+
+    # Folder prefix filters cleanly
+    res_io = idx.search("parse", prefix="io")
+    assert len(res_io) == 1 and res_io[0].call_name == "io.parse_csv"
+    assert len(idx.search("parse", prefix="stats")) == 0
+
+
+# ---------------------------------------------------------------------------
+# 4. Full Mode A Inline Lifecycle Tests (Mock SolveIt + IPython)
+# ---------------------------------------------------------------------------
+
+
+def _setup_mock_solveit(tmp_path: Path, **cfg_kwargs: Any) -> tuple[MockIPython, MockDialogHelper, LitlibRuntime]:
+    ip = MockIPython()
+    dh = MockDialogHelper()
+    rt = load_ipython_extension(ip)
+    rt.root_dir = tmp_path.resolve()
+    rt.config = LitlibConfig(**cfg_kwargs).validate()
+    rt.index = NotebookIndex(tmp_path, notebooks_dir=rt.config.notebooks_dir)
+    rt.dh._dh = dh
+    return ip, dh, rt
+
+
+def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_path: Path) -> None:
+    ip, dh, rt = _setup_mock_solveit(tmp_path, on_return="collapse", focus_mode="off")
+
+    # Parent dialog has context note + user variables
+    m_note = dh.add_msg("Parent context note", msg_type="note")
+    m_setup = dh.add_msg("parent_secret = 999\nraw = [1, -2, 3, -4]", msg_type="code")
+    dh.current_id = m_setup
+    ip.run_cell("parent_secret = 999\nraw = [1, -2, 3, -4]")
+
+    # 1. Run `cleaned = $clean_pos(raw)` -> unfolds inline Mode A frame
+    m_call = dh.add_msg("cleaned = $clean_pos(raw)", msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell("cleaned = $clean_pos(raw)")
+
+    # Default focus_mode="off": parent messages remain visible & unskipped
+    assert dh.read_msg(id=m_note)["skipped"] == 0  # type: ignore[index]
+    assert dh.read_msg(id=m_setup)["skipped"] == 0  # type: ignore[index]
+
+    # Strict Python RAM isolation: `raw` is bound live, `parent_secret` is hidden, SolveIt baseline `add_msg` preserved!
+    assert ip.user_ns["raw"] == [1, -2, 3, -4]
+    assert "parent_secret" not in ip.user_ns
+    assert "add_msg" in ip.user_ns
+    with pytest.raises(NameError):
+        ip.run_cell("parent_secret + 1")
+
+    # Unfolded cells: header note + `# inputs: raw` + blank body + `%return `
+    assert len(dh.msgs) == 3 + 4
+    header_m, inputs_m, body_m, ret_m = dh.msgs[3], dh.msgs[4], dh.msgs[5], dh.msgs[6]
+    assert header_m["msg_type"] == "note" and "$clean_pos" in header_m["content"]
+    assert inputs_m["content"] == "# inputs: raw"
+
+    # Author inline: add a SolveIt AI prompt + exploratory check + exported implementation
+    m_prompt = dh.add_msg("Filter positives cleanly", msg_type="prompt", msgid=body_m["id"], output="Use a list comp.")
+    dh.update_msg(body_m["id"], content="out = [x for x in raw if x > 0]", exported=1)
+    dh.current_id = body_m["id"]
+    ip.run_cell("out = [x for x in raw if x > 0]")
+
+    dh.update_msg(ret_m["id"], content="%return out")
+    dh.current_id = ret_m["id"]
+    ret_val = ip.run_cell("%return out")
+    assert ret_val == [1, 3]
+
+    # Parent RAM restored AND `cleaned` bound directly!
+    assert ip.user_ns["parent_secret"] == 999
+    assert ip.user_ns["cleaned"] == [1, 3]
+    assert "out" not in ip.user_ns  # child temp var did NOT leak to parent!
+
+    # `on_return="collapse"` folded header & skipped all builder cells
+    assert dh.read_msg(id=header_m["id"])["heading_collapsed"] == 1  # type: ignore[index]
+    assert dh.read_msg(id=header_m["id"])["skipped"] == 1  # type: ignore[index]
+    assert dh.read_msg(id=m_prompt)["i_collapsed"] == 1 and dh.read_msg(id=m_prompt)["skipped"] == 1  # type: ignore[index]
+
+    # Saved `.ipynb` kept full literate history (including prompt!) and compiled `$clean_pos` works directly!
+    saved_nb = read_notebook(tmp_path / "notebooks" / "clean_pos.ipynb")
+    saved_msgs = notebook_to_messages(saved_nb)
+    assert any(m["msg_type"] == "prompt" for m in saved_msgs)
+    assert ip.run_cell("$clean_pos([10, -5, 20])") == [10, 20]
+
+    # 2. Now test `$!clean_pos` edit + `%return --delete`!
+    before_count = len(dh.msgs)
+    m_edit = dh.add_msg("res2 = $!clean_pos([-1, 4, 5])", msg_type="code")
+    dh.current_id = m_edit
+    ip.run_cell("res2 = $!clean_pos([-1, 4, 5])")
+    assert len(dh.msgs) > before_count + 1  # unfolded exact existing cells including prompt!
+    assert any(m["msg_type"] == "prompt" for m in dh.msgs[before_count + 1 :])
+
+    last_ret = dh.msgs[-1]
+    dh.update_msg(last_ret["id"], content="%return --delete [x * 10 for x in raw if x > 0]")
+    dh.current_id = last_ret["id"]
+    ip.run_cell("%return --delete [x * 10 for x in raw if x > 0]")
+
+    # Builder cells were completely deleted!
+    assert len(dh.msgs) == before_count + 1
+    assert ip.user_ns["res2"] == [40, 50]
+    assert ip.run_cell("$clean_pos([2, -3])") == [20]
+
+    unload_ipython_extension(ip)
+
+
+def test_mode_a_auto_unfold_on_error_including_nested_calls(tmp_path: Path) -> None:
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+
+    # Create `$inner(n)` that fails on 0, and `$outer(n)` that calls `$inner(n)`
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "code", "content": "# inputs: n"},
+                {"msg_type": "code", "content": "val = 100 / n"},
+                {"msg_type": "code", "content": "%return val"},
+            ]
+        ),
+        tmp_path / "notebooks" / "inner.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "code", "content": "# inputs: n"},
+                {"msg_type": "code", "content": "res = $inner(n)"},
+                {"msg_type": "code", "content": "%return res + 1"},
+            ]
+        ),
+        tmp_path / "notebooks" / "outer.ipynb",
+    )
+
+    assert ip.run_cell("$outer(4)") == 26.0
+
+    # Calling `$outer(0)` crashes inside `$inner(0)` -> auto-unfolds `$inner` ONCE with `n = 0` bound!
+    m_call = dh.add_msg("$outer(0)", msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell("$outer(0)")
+
+    assert len(rt._frame_stack) == 1
+    assert rt._frame_stack[0].call_name == "inner"
+    assert ip.user_ns["n"] == 0
+    assert any("ZeroDivisionError" in m["content"] and "$inner" in m["content"] for m in dh.msgs)
+
+
+def test_focus_mode_and_crash_recovery_abort(tmp_path: Path) -> None:
+    ip, dh, rt = _setup_mock_solveit(tmp_path, focus_mode="collapse")
+
+    m_above = dh.add_msg("Old context", msg_type="note")
+    m_call = dh.add_msg("$step_x(42)", msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell("$step_x(42)")
+
+    # `m_above` is hidden & collapsed, while `m_call` itself stays visible!
+    assert dh.read_msg(id=m_above)["skipped"] == 1  # type: ignore[index]
+    assert dh.read_msg(id=m_above)["i_collapsed"] == 1  # type: ignore[index]
+    assert dh.read_msg(id=m_call)["skipped"] == 0  # type: ignore[index]
+
+    # Simulate kernel restart (wipe in-memory stack!) -> `%litlib_abort` recovers from disk checkpoint!
+    rt._frame_stack.clear()
+    ip.run_cell("%litlib_abort")
+
+    assert dh.read_msg(id=m_above)["skipped"] == 0  # type: ignore[index]
+    assert dh.read_msg(id=m_above)["i_collapsed"] == 0  # type: ignore[index]
+    assert len(dh.msgs) == 2  # builder cells removed cleanly
+
+
+def test_cli_init_craft_notebook_and_flags(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli_main(["init", str(tmp_path), "--inputs-style", "magic", "--on-return", "delete"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["craft_written"] is True
+    assert (tmp_path / "notebooks").is_dir()
+    assert (tmp_path / "CRAFT.ipynb").is_file()
+
+    cfg = load_config(tmp_path)
+    assert cfg.inputs_style == "magic" and cfg.on_return == "delete" and cfg.autoreload is True and cfg.pycachy is True
+
+    craft_src = "\n".join(c.source for c in read_notebook(tmp_path / "CRAFT.ipynb").cells)
+    assert "%autoreload 2" in craft_src
+    assert "enable_cachy()" in craft_src
+    assert "%load_ext litlib_solveit" in craft_src
+
+    # Verify `--no-autoreload --no-pycachy --force-craft` omits both cleanly
+    assert cli_main(["init", str(tmp_path), "--no-autoreload", "--no-pycachy", "--force-craft"]) == 0
+    capsys.readouterr()
+    craft_min = "\n".join(c.source for c in read_notebook(tmp_path / "CRAFT.ipynb").cells)
+    assert "%autoreload 2" not in craft_min
+    assert "enable_cachy()" not in craft_min
+    assert "%load_ext litlib_solveit" in craft_min

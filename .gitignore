@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.litlib_cache/
+.litlib_index/
+.ipynb_checkpoints/
+cachy.jsonl
+dist/
+build/
+*.egg-info/

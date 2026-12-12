@@ -1,0 +1,763 @@
+"""Mode A inline runtime: strict `ip.user_ns` frame stack, `dialoghelper` bridge, and error auto-unfold."""
+
+from __future__ import annotations
+
+import html
+import inspect
+import json
+import os
+import re
+import traceback
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from litlib_solveit.config import LitlibConfig, detect_workspace_root, load_config, save_config
+from litlib_solveit.index import NotebookIndex, SearchResults, read_subnotebook_markdown
+from litlib_solveit.resolver import (
+    compile_notebook,
+    extract_notebook_signature,
+    load_compiled_entry,
+    messages_to_notebook,
+    notebook_to_messages,
+    read_notebook,
+    resolve_notebook_path,
+    write_notebook,
+)
+from litlib_solveit.transform import ParsedInputs, parse_inputs_spec
+
+_IPYTHON_HISTORY_RE = re.compile(r"^(_i?\d*|__|___|In|Out)$")
+
+
+def _is_ipython_internal_key(key: str) -> bool:
+    if _IPYTHON_HISTORY_RE.match(key):
+        return True
+    return key in {
+        "__builtins__",
+        "__name__",
+        "__doc__",
+        "__package__",
+        "__loader__",
+        "__spec__",
+        "get_ipython",
+        "exit",
+        "quit",
+        "open",
+        "_ih",
+        "_oh",
+        "_dh",
+        "__litlib__",
+        "litlib_search",
+        "litlib_read",
+    }
+
+
+class _LitlibErrorUnfolded(Exception):
+    """Internal control signal so nested `$A` -> `$B` crashes unfold `$B` once without double-unfolding."""
+
+    def __init__(self, call_name: str, original: BaseException) -> None:
+        super().__init__(f"Unfolded ${call_name} after {type(original).__name__}: {original}")
+        self.call_name = call_name
+        self.original = original
+
+
+class _LitlibCard:
+    """Compact inline HTML banner returned when entering/exiting a Mode A frame."""
+
+    def __init__(self, title: str, detail: str = "", *, tone: str = "indigo") -> None:
+        self.title = title
+        self.detail = detail
+        self.tone = tone
+
+    def __repr__(self) -> str:
+        return f"{self.title}" + (f" — {self.detail}" if self.detail else "")
+
+    def _repr_html_(self) -> str:
+        colors = {
+            "indigo": ("#c7d2fe", "#eef2ff", "#312e81"),
+            "emerald": ("#a7f3d0", "#ecfdf5", "#065f46"),
+            "rose": ("#fecdd3", "#fff1f2", "#9f1239"),
+            "amber": ("#fde68a", "#fffbeb", "#92400e"),
+        }
+        bdr, bg, fg = colors.get(self.tone, colors["indigo"])
+        det = f'<div style="margin-top:3px;font-size:12px;opacity:0.9;">{html.escape(self.detail)}</div>' if self.detail else ""
+        return (
+            f'<div style="border:1px solid {bdr};background:{bg};color:{fg};'
+            'border-radius:8px;padding:8px 12px;font-family:system-ui,sans-serif;font-size:13px;">'
+            f"<strong>{html.escape(self.title)}</strong>{det}</div>"
+        )
+
+
+class DialogHelperBridge:
+    """Thin adapter around SolveIt's `dialoghelper.core` (easily mocked in unit tests)."""
+
+    def __init__(self, module: Any | None = None) -> None:
+        if module is not None:
+            self._dh = module
+        else:
+            try:
+                import dialoghelper.core as dhc  # type: ignore[import-not-found]
+
+                self._dh = dhc
+            except Exception:
+                self._dh = None
+
+    @property
+    def available(self) -> bool:
+        return self._dh is not None
+
+    def current_msgid(self) -> str | None:
+        if self._dh is None:
+            return None
+        try:
+            # In SolveIt `read_msg(0, relative=True)` targets the currently executing message;
+            # fall back to `n=-1` if a future version indexes relative to cursor.
+            msg = self._dh.read_msg(0, relative=True)
+            if isinstance(msg, dict) and msg.get("id"):
+                return str(msg["id"])
+        except Exception:
+            pass
+        try:
+            msgs = self.find_msgs()
+            if msgs:
+                return str(msgs[-1].get("id") or "")
+        except Exception:
+            pass
+        return None
+
+    def find_msgs(self) -> list[dict[str, Any]]:
+        if self._dh is None:
+            return []
+        res = self._dh.find_msgs(include_output=True, include_meta=True, include_skipped=True)
+        return list(res or [])
+
+    def add_msg(
+        self,
+        content: str,
+        *,
+        msg_type: str = "code",
+        msgid: str | None = None,
+        position: str = "after",
+        output: str = "",
+        exported: int = 0,
+        skipped: int = 0,
+        i_collapsed: int = 0,
+        o_collapsed: int = 0,
+        heading_collapsed: int = 0,
+        pinned: int = 0,
+        meta: dict[str, Any] | None = None,
+    ) -> str:
+        if self._dh is None:
+            raise RuntimeError("dialoghelper is not available in this environment")
+        mid = self._dh.add_msg(
+            content,
+            msg_type=msg_type,
+            msgid=msgid,
+            position=position,
+            output=output,
+            exported=exported,
+            skipped=skipped,
+            i_collapsed=i_collapsed,
+            o_collapsed=o_collapsed,
+            heading_collapsed=heading_collapsed,
+            pinned=pinned,
+        )
+        if meta:
+            self.update_msg(mid, mergemeta=meta)
+        return str(mid)
+
+    def update_msg(self, mid: str, **kwargs: Any) -> Any:
+        if self._dh is None:
+            return None
+        return self._dh.update_msg(id=mid, **kwargs)
+
+    def del_msgs(self, mids: list[str]) -> Any:
+        if self._dh is None or not mids:
+            return None
+        # `dialoghelper.core.del_msgs` accepts a list/comma-separated ids depending on version
+        try:
+            return self._dh.del_msgs(mids)
+        except TypeError:
+            return self._dh.del_msgs(ids=",".join(mids))
+
+    def dialog_link(self, rel_path: str) -> str | None:
+        if self._dh is None or not hasattr(self._dh, "dialog_link"):
+            return None
+        try:
+            res = self._dh.dialog_link(rel_path)
+            return str(res) if res else None
+        except Exception:
+            return None
+
+
+@dataclass
+class ActiveFrame:
+    """State for one active Mode A inline sub-notebook frame."""
+
+    frame_id: str
+    call_name: str
+    nb_path: Path
+    caller_msgid: str | None
+    header_msgid: str | None
+    assign_target: str | None
+    inserted_msgids: list[str] = field(default_factory=list)
+    saved_ns: dict[str, Any] = field(default_factory=dict)
+    hidden_above: list[dict[str, Any]] = field(default_factory=list)  # [{id, skipped, i_collapsed, o_collapsed}]
+    inputs_bound: dict[str, Any] = field(default_factory=dict)
+
+    def to_checkpoint(self) -> dict[str, Any]:
+        return {
+            "frame_id": self.frame_id,
+            "call_name": self.call_name,
+            "nb_path": str(self.nb_path),
+            "caller_msgid": self.caller_msgid,
+            "header_msgid": self.header_msgid,
+            "assign_target": self.assign_target,
+            "inserted_msgids": list(self.inserted_msgids),
+            "hidden_above": list(self.hidden_above),
+        }
+
+
+class LitlibRuntime:
+    """Core SolveIt Mode A runtime bound as `__litlib__` in the IPython kernel."""
+
+    def __init__(
+        self,
+        *,
+        root_dir: Path | str | None = None,
+        ip: Any | None = None,
+        dialoghelper: Any | None = None,
+        config: LitlibConfig | None = None,
+    ) -> None:
+        self.root_dir = detect_workspace_root(root_dir)
+        self.config = config or load_config(self.root_dir)
+        self.ip = ip
+        self.dh = DialogHelperBridge(dialoghelper)
+        self.index = NotebookIndex(self.root_dir, notebooks_dir=self.config.notebooks_dir)
+        self._baseline_keys: set[str] = set()
+        self._frame_stack: list[ActiveFrame] = []
+        self._call_depth: int = 0
+        self._pending_post_run: list[Any] = []
+        self._post_run_registered: bool = False
+        if self.ip is not None:
+            self.snapshot_baseline_ns()
+
+    def snapshot_baseline_ns(self) -> None:
+        """Record all pre-existing SolveIt + IPython namespace keys so Mode A frames preserve them."""
+        if self.ip is None:
+            return
+        self._baseline_keys = set(self.ip.user_ns.keys())
+        self._baseline_keys.update({"__litlib__", "litlib_search", "litlib_read"})
+
+    def register_post_run_hook(self) -> None:
+        if self.ip is None or self._post_run_registered:
+            return
+        events = getattr(self.ip, "events", None)
+        if events is not None and hasattr(events, "register"):
+            events.register("post_run_cell", self._on_post_run_cell)
+            self._post_run_registered = True
+
+    def _on_post_run_cell(self, _result: Any = None) -> None:
+        self.flush_post_run()
+
+    def flush_post_run(self) -> None:
+        """Execute queued post-cell UI mutations (collapse/delete) safely after `%return` finishes."""
+        while self._pending_post_run:
+            fn = self._pending_post_run.pop(0)
+            try:
+                fn()
+            except Exception:
+                pass
+
+    def _current_dialog_path(self) -> str | None:
+        return os.environ.get("JUPYGATE_KERNEL_PATH") or None
+
+    def _checkpoint_file(self) -> Path:
+        slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", self._current_dialog_path() or "default")
+        return self.root_dir / ".litlib_cache" / f"active_frame_{slug}.json"
+
+    def _save_checkpoint(self) -> None:
+        cp = self._checkpoint_file()
+        if not self._frame_stack:
+            if cp.exists():
+                cp.unlink()
+            return
+        cp.parent.mkdir(parents=True, exist_ok=True)
+        cp.write_text(json.dumps([f.to_checkpoint() for f in self._frame_stack], indent=2), encoding="utf-8")
+
+    # ------------------------------------------------------------------
+    # Public config, search & read helpers
+    # ------------------------------------------------------------------
+
+    def configure(self, *, save: bool = False, **kwargs: Any) -> dict[str, Any]:
+        """View or update live settings (`inputs_style`, `on_return`, `focus_mode`, `notebooks_dir`)."""
+        for k, v in kwargs.items():
+            if not hasattr(self.config, k):
+                raise ValueError(f"Unknown litlib config key: {k!r}")
+            setattr(self.config, k, v)
+        self.config.validate()
+        if "notebooks_dir" in kwargs:
+            self.index = NotebookIndex(self.root_dir, notebooks_dir=self.config.notebooks_dir)
+        if save:
+            save_config(self.config, self.root_dir)
+        return self.config.as_dict()
+
+    def search(self, query: str, *, prefix: str = "", top_k: int = 6) -> SearchResults:
+        return self.index.search(
+            query,
+            prefix=prefix,
+            top_k=top_k,
+            link_fn=self.dh.dialog_link if self.dh.available else None,
+        )
+
+    def read(self, name: str) -> str:
+        return read_subnotebook_markdown(
+            name,
+            self.root_dir,
+            notebooks_dir=self.config.notebooks_dir,
+            current_dialog=self._current_dialog_path(),
+        )
+
+    # ------------------------------------------------------------------
+    # `%inputs` runtime no-op / default binder when executed directly
+    # ------------------------------------------------------------------
+
+    def inputs(self, spec: str = "") -> dict[str, Any]:
+        """When a `%inputs` cell is re-executed interactively, bind any missing defaults into `user_ns`."""
+        parsed = parse_inputs_spec(spec, style="magic")
+        if self.ip is None:
+            return {}
+        ns = self.ip.user_ns
+        bound: dict[str, Any] = {}
+        for p in parsed.params:
+            if p.name in ns:
+                bound[p.name] = ns[p.name]
+            elif p.default_expr is not None:
+                val = eval(p.default_expr, ns, ns)
+                ns[p.name] = val
+                bound[p.name] = val
+        return bound
+
+    # ------------------------------------------------------------------
+    # `$foo(...)` & `$!foo(...)` entry point
+    # ------------------------------------------------------------------
+
+    def _bind_arguments(
+        self,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        *,
+        existing_inputs: ParsedInputs | None,
+        arg_names: tuple[str, ...],
+    ) -> tuple[dict[str, Any], str]:
+        """Bind call arguments into `(inputs_dict, inputs_spec_str)` for Mode A unfolding."""
+        if existing_inputs is not None and existing_inputs.params:
+            # Build a real Python signature so positional/keyword/default binding matches Python exactly
+            sig_params: list[inspect.Parameter] = []
+            for p in existing_inputs.params:
+                default = inspect.Parameter.empty
+                if p.default_expr is not None:
+                    try:
+                        default = eval(p.default_expr, {}, {})
+                    except Exception:
+                        default = None
+                sig_params.append(
+                    inspect.Parameter(p.name, inspect.Parameter.POSITIONAL_OR_KEYWORD, default=default)
+                )
+            sig = inspect.Signature(sig_params)
+            try:
+                bound = sig.bind(*args, **kwargs)
+                bound.apply_defaults()
+                return dict(bound.arguments), existing_inputs.raw_spec
+            except TypeError:
+                # Fallback if signature drifted from call args: bind positionally + kwargs so user can fix it inline!
+                out: dict[str, Any] = {}
+                for idx, val in enumerate(args):
+                    nm = existing_inputs.params[idx].name if idx < len(existing_inputs.params) else f"arg{idx}"
+                    out[nm] = val
+                out.update(kwargs)
+                return out, ", ".join(out.keys())
+
+        bound_map: dict[str, Any] = {}
+        used: set[str] = set()
+        for idx, val in enumerate(args):
+            cand = arg_names[idx] if idx < len(arg_names) and arg_names[idx] else f"arg{idx}"
+            nm = cand
+            suffix = 1
+            while nm in used:
+                nm = f"{cand}_{suffix}"
+                suffix += 1
+            used.add(nm)
+            bound_map[nm] = val
+        for k, v in kwargs.items():
+            bound_map[k] = v
+        return bound_map, ", ".join(bound_map.keys())
+
+    def call(
+        self,
+        name: str,
+        *args: Any,
+        _edit: bool = False,
+        _assign: str | None = None,
+        _arg_names: tuple[str, ...] = (),
+        _focus: str | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Execute `$name(...)` via compiled module, or unfold inline Mode A if missing / `$!` / error."""
+        nb_path, call_name = resolve_notebook_path(
+            name,
+            self.root_dir,
+            notebooks_dir=self.config.notebooks_dir,
+            current_dialog=self._current_dialog_path(),
+        )
+
+        # 1. Explicit edit (`$!name(...)`) or missing notebook -> Mode A inline unfold
+        if _edit or not nb_path.is_file():
+            card = self._enter_inline_frame(
+                call_name=call_name,
+                nb_path=nb_path,
+                args=args,
+                kwargs=kwargs,
+                assign_target=_assign if self._call_depth == 0 else None,
+                arg_names=_arg_names,
+                focus_override=_focus,
+                is_edit=nb_path.is_file(),
+            )
+            if self._call_depth > 0:
+                raise _LitlibErrorUnfolded(call_name, FileNotFoundError(f"Unfolded ${call_name} inline"))
+            return card
+
+        # 2. Existing notebook -> compile & execute cleanly (never caching errors!)
+        self._call_depth += 1
+        try:
+            compiled = compile_notebook(nb_path, self.root_dir, notebooks_dir=self.config.notebooks_dir)
+            entry_fn = load_compiled_entry(compiled)
+            return entry_fn(*args, __litlib__=self, **kwargs)
+        except _LitlibErrorUnfolded as nested:
+            if self._call_depth > 1:
+                raise
+            return _LitlibCard(
+                f"↳ Unfolded ${nested.call_name} for debugging",
+                f"{type(nested.original).__name__}: {nested.original}",
+                tone="rose",
+            )
+        except Exception as exc:
+            tb_text = traceback.format_exc()
+            print(tb_text)
+            card = self._enter_inline_frame(
+                call_name=call_name,
+                nb_path=nb_path,
+                args=args,
+                kwargs=kwargs,
+                assign_target=_assign if self._call_depth == 1 else None,
+                arg_names=_arg_names,
+                focus_override=_focus,
+                is_edit=True,
+                error_summary=f"{type(exc).__name__}: {exc}",
+            )
+            if self._call_depth > 1:
+                raise _LitlibErrorUnfolded(call_name, exc) from exc
+            return card
+        finally:
+            self._call_depth -= 1
+
+    # ------------------------------------------------------------------
+    # Mode A: Strict Scope Push + Inline Unfold
+    # ------------------------------------------------------------------
+
+    def _push_strict_ns(self, inputs_bound: dict[str, Any]) -> dict[str, Any]:
+        """Mutate `ip.user_ns` in-place to strictly isolate child frame while keeping SolveIt baselines."""
+        if self.ip is None:
+            return {}
+        ns = self.ip.user_ns
+        saved: dict[str, Any] = {}
+        for k in list(ns.keys()):
+            if k in self._baseline_keys or _is_ipython_internal_key(k):
+                continue
+            saved[k] = ns.pop(k)
+        ns.update(inputs_bound)
+        return saved
+
+    def _pop_strict_ns(self, frame: ActiveFrame, *, return_value: Any = None, bind_return: bool = False) -> None:
+        if self.ip is None:
+            return
+        ns = self.ip.user_ns
+        for k in list(ns.keys()):
+            if k in self._baseline_keys or _is_ipython_internal_key(k):
+                continue
+            ns.pop(k, None)
+        ns.update(frame.saved_ns)
+        if bind_return and frame.assign_target:
+            ns[frame.assign_target] = return_value
+
+    def _apply_focus_mode(self, caller_msgid: str | None, focus_mode: str) -> list[dict[str, Any]]:
+        """Optionally hide (`skip`) or hide+collapse (`collapse`) messages strictly above `caller_msgid`."""
+        if focus_mode == "off" or not self.dh.available or not caller_msgid:
+            return []
+        all_msgs = self.dh.find_msgs()
+        modified: list[dict[str, Any]] = []
+        for m in all_msgs:
+            mid = str(m.get("id") or "")
+            if not mid:
+                continue
+            if mid == caller_msgid:
+                break  # Keep the `$call` cell itself visible as scaffolding context!
+            orig_skip = int(bool(m.get("skipped", 0)))
+            orig_ic = int(bool(m.get("i_collapsed", 0)))
+            orig_oc = int(bool(m.get("o_collapsed", 0)))
+            if focus_mode == "skip":
+                if orig_skip:
+                    continue
+                self.dh.update_msg(mid, skipped=1)
+            elif focus_mode == "collapse":
+                if orig_skip and orig_ic and orig_oc:
+                    continue
+                self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
+            modified.append({"id": mid, "skipped": orig_skip, "i_collapsed": orig_ic, "o_collapsed": orig_oc})
+        return modified
+
+    def _restore_focus_mode(self, hidden_above: list[dict[str, Any]]) -> None:
+        if not self.dh.available or not hidden_above:
+            return
+        for rec in hidden_above:
+            try:
+                self.dh.update_msg(
+                    rec["id"],
+                    skipped=rec["skipped"],
+                    i_collapsed=rec["i_collapsed"],
+                    o_collapsed=rec["o_collapsed"],
+                )
+            except Exception:
+                pass
+
+    def _format_inputs_cell(self, spec: str) -> str:
+        if self.config.inputs_style == "magic":
+            return f"%inputs {spec}".strip()
+        return f"# inputs: {spec}".rstrip()
+
+    def _enter_inline_frame(
+        self,
+        *,
+        call_name: str,
+        nb_path: Path,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        assign_target: str | None,
+        arg_names: tuple[str, ...],
+        focus_override: str | None,
+        is_edit: bool,
+        error_summary: str | None = None,
+    ) -> _LitlibCard:
+        existing_nb = read_notebook(nb_path) if is_edit and nb_path.is_file() else None
+        existing_inputs, _ = extract_notebook_signature(existing_nb) if existing_nb is not None else (None, None)
+        inputs_bound, inputs_spec = self._bind_arguments(
+            args, kwargs, existing_inputs=existing_inputs, arg_names=arg_names
+        )
+
+        caller_msgid = self.dh.current_msgid()
+        fid = uuid.uuid4().hex[:8]
+        eff_focus = focus_override or self.config.focus_mode
+        hidden_above = self._apply_focus_mode(caller_msgid, eff_focus)
+        saved_ns = self._push_strict_ns(inputs_bound)
+
+        inserted: list[str] = []
+        header_msgid: str | None = None
+        if self.dh.available:
+            status_tag = f"error: {error_summary}" if error_summary else ("editing" if is_edit else "new")
+            header_text = (
+                f"#### ↳ `${call_name}` ({status_tag})\n"
+                f"_Scoped inputs:_ `{', '.join(inputs_bound.keys()) or '(none)'}` · "
+                f"Finish with `%return <expr>` or cancel with `%litlib_abort`."
+            )
+            anchor = caller_msgid
+            header_msgid = self.dh.add_msg(
+                header_text,
+                msg_type="note",
+                msgid=anchor,
+                position="after",
+                meta={"litlib_frame": fid, "litlib_role": "header", "litlib_call": call_name},
+            )
+            inserted.append(header_msgid)
+            anchor = header_msgid
+
+            if existing_nb is not None:
+                # Dump the exact literate cells & outputs from `notebooks/<call_name>.ipynb`
+                for cell_msg in notebook_to_messages(existing_nb):
+                    mid = self.dh.add_msg(
+                        cell_msg["content"],
+                        msg_type=cell_msg["msg_type"],
+                        msgid=anchor,
+                        position="after",
+                        output=cell_msg["output"],
+                        exported=cell_msg["exported"],
+                        skipped=cell_msg["skipped"],
+                        i_collapsed=cell_msg["i_collapsed"],
+                        o_collapsed=cell_msg["o_collapsed"],
+                        heading_collapsed=cell_msg["heading_collapsed"],
+                        pinned=cell_msg["pinned"],
+                        meta={"litlib_frame": fid, "litlib_role": "body"},
+                    )
+                    inserted.append(mid)
+                    anchor = mid
+            else:
+                # Fresh minimal scaffold: inputs + blank work cell + `%return `
+                scaffold = [
+                    (self._format_inputs_cell(inputs_spec), "inputs"),
+                    ("", "body"),
+                    ("%return ", "return"),
+                ]
+                for content, role in scaffold:
+                    mid = self.dh.add_msg(
+                        content,
+                        msg_type="code",
+                        msgid=anchor,
+                        position="after",
+                        meta={"litlib_frame": fid, "litlib_role": role},
+                    )
+                    inserted.append(mid)
+                    anchor = mid
+
+        frame = ActiveFrame(
+            frame_id=fid,
+            call_name=call_name,
+            nb_path=nb_path,
+            caller_msgid=caller_msgid,
+            header_msgid=header_msgid,
+            assign_target=assign_target,
+            inserted_msgids=inserted,
+            saved_ns=saved_ns,
+            hidden_above=hidden_above,
+            inputs_bound=inputs_bound,
+        )
+        self._frame_stack.append(frame)
+        self._save_checkpoint()
+
+        tone = "rose" if error_summary else "indigo"
+        title = (
+            f"↳ Unfolded ${call_name} on error ({error_summary})"
+            if error_summary
+            else (f"↳ Editing ${call_name} inline" if is_edit else f"↳ Building ${call_name} inline")
+        )
+        detail = f"Isolated scope bound: {', '.join(inputs_bound.keys()) or '(no args)'}. Run %return <expr> when ready."
+        return _LitlibCard(title, detail, tone=tone)
+
+    # ------------------------------------------------------------------
+    # `%return` & `%litlib_abort`
+    # ------------------------------------------------------------------
+
+    def _collect_frame_slice(self, frame: ActiveFrame) -> tuple[list[dict[str, Any]], list[str]]:
+        """Return `(content_messages_to_save, all_frame_msgids_including_header)`."""
+        if not self.dh.available or not frame.header_msgid:
+            return [], []
+        all_msgs = self.dh.find_msgs()
+        start_idx: int | None = None
+        for i, m in enumerate(all_msgs):
+            if str(m.get("id") or "") == frame.header_msgid:
+                start_idx = i
+                break
+        if start_idx is None:
+            return [], list(frame.inserted_msgids)
+
+        # End at the currently executing `%return` cell (or last cell in the frame)
+        end_idx = len(all_msgs) - 1
+        curr_mid = self.dh.current_msgid()
+        if curr_mid:
+            for i in range(start_idx + 1, len(all_msgs)):
+                if str(all_msgs[i].get("id") or "") == curr_mid:
+                    end_idx = i
+                    break
+
+        frame_msgs = all_msgs[start_idx : end_idx + 1]
+        all_ids = [str(m.get("id") or "") for m in frame_msgs if m.get("id")]
+        # Save everything strictly after the header banner (keeping full literate notes, prompts, code, outputs!)
+        to_save = frame_msgs[1:]
+        return to_save, all_ids
+
+    def _schedule_post_run(self, fn: Any) -> None:
+        if self._post_run_registered:
+            self._pending_post_run.append(fn)
+        else:
+            fn()
+
+    def emit(
+        self,
+        value: Any,
+        *,
+        on_return: str | None = None,
+        return_type: str | None = None,
+    ) -> Any:
+        """Finish the active Mode A frame: save `.ipynb`, compile, index, restore parent RAM, fold/delete."""
+        del return_type  # Parsed directly from the `%return` cell source during compile/index
+        if not self._frame_stack:
+            return value
+
+        frame = self._frame_stack.pop()
+        eff_action = on_return or self.config.on_return
+        to_save, all_frame_ids = self._collect_frame_slice(frame)
+
+        # 1. Save full literate dialog to `notebooks/<call_name>.ipynb` & compile
+        if to_save:
+            nb = messages_to_notebook(to_save)
+            write_notebook(nb, frame.nb_path)
+            try:
+                compile_notebook(frame.nb_path, self.root_dir, notebooks_dir=self.config.notebooks_dir, force=True)
+            except SyntaxError as syn_err:
+                # Never cache broken code; push frame back so user can fix the syntax error!
+                self._frame_stack.append(frame)
+                raise syn_err
+            self.index.index_notebook(frame.nb_path, force=True)
+
+        # 2. Restore parent Python RAM namespace & bind `res = value`
+        self._pop_strict_ns(frame, return_value=value, bind_return=True)
+        self._restore_focus_mode(frame.hidden_above)
+        self._save_checkpoint()
+
+        # 3. Fold (`collapse`) or remove (`delete`) builder cells cleanly AFTER `%return` finishes
+        def _cleanup_ui() -> None:
+            if not self.dh.available or not all_frame_ids:
+                return
+            if eff_action == "delete":
+                self.dh.del_msgs(all_frame_ids)
+            else:
+                header_id = all_frame_ids[0]
+                self.dh.update_msg(
+                    header_id,
+                    content=f"#### ✓ `${frame.call_name}` (saved → `{frame.nb_path.name}`)",
+                    skipped=1,
+                    heading_collapsed=1,
+                )
+                for mid in all_frame_ids[1:]:
+                    self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
+
+        self._schedule_post_run(_cleanup_ui)
+        return value
+
+    def abort(self) -> _LitlibCard:
+        """Cancel an active Mode A frame (works in-memory AND after a kernel restart via checkpoint)."""
+        if self._frame_stack:
+            frame = self._frame_stack.pop()
+            _, all_ids = self._collect_frame_slice(frame)
+            ids_to_del = all_ids or list(frame.inserted_msgids)
+            self._pop_strict_ns(frame, bind_return=False)
+            self._restore_focus_mode(frame.hidden_above)
+            self._save_checkpoint()
+            self._schedule_post_run(lambda: self.dh.del_msgs(ids_to_del))
+            return _LitlibCard(f"↩ Aborted ${frame.call_name}", "Parent scope and dialog state restored.", tone="amber")
+
+        # Crash-recovery path: restore from disk checkpoint after a kernel restart
+        cp = self._checkpoint_file()
+        if cp.is_file():
+            try:
+                frames_data = json.loads(cp.read_text(encoding="utf-8"))
+                for rec in reversed(frames_data):
+                    self._restore_focus_mode(rec.get("hidden_above") or [])
+                    mids = list(rec.get("inserted_msgids") or [])
+                    if mids:
+                        self.dh.del_msgs(mids)
+                cp.unlink(missing_ok=True)
+                return _LitlibCard("↩ Recovered from checkpoint", "Restored hidden messages and cleared frame.", tone="amber")
+            except Exception as exc:
+                return _LitlibCard("Checkpoint recovery failed", str(exc), tone="rose")
+
+        return _LitlibCard("No active litlib frame", tone="amber")

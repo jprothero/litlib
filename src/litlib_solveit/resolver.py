@@ -1,0 +1,409 @@
+"""`notebooks/` folder-as-namespace resolver, SolveIt `.ipynb` codec, and nbdev-style compiler."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import os
+import re
+import textwrap
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import nbformat
+from nbformat import NotebookNode
+from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
+
+from litlib_solveit.transform import ParsedInputs, parse_inputs_cell, parse_return_line, transform_source
+
+_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".ipynb_checkpoints",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".litlib_cache",
+        ".litlib_index",
+        ".pytest_cache",
+        "node_modules",
+        "build",
+        "dist",
+    }
+)
+
+_EXPORT_DIRECTIVE = re.compile(r"^[ \t]*#\|?[ \t]*export(?:s|i)?\b")
+_FUTURE_OR_STAR_IMPORT = re.compile(r"^[ \t]*from[ \t]+(?:__future__[ \t]+import\b|\S+[ \t]+import[ \t]+\*)")
+
+
+@dataclass(frozen=True)
+class CompiledNotebook:
+    """Result of compiling a `.ipynb` sub-notebook into an importable Python module."""
+
+    call_name: str
+    nb_path: Path
+    py_path: Path
+    inputs: ParsedInputs | None
+    return_type: str | None
+    used_exported_filter: bool
+    source_hash: str
+
+
+def normalize_call_name(raw: str) -> str:
+    """Normalize `$stats.zscore` / `stats/zscore.ipynb` -> `stats.zscore`."""
+    s = str(raw or "").strip().lstrip("$!").strip().replace("\\", "/")
+    if s.endswith(".ipynb"):
+        s = s[:-6]
+    parts = [p for p in re.split(r"[./]+", s) if p and p != "."]
+    return ".".join(parts)
+
+
+def notebooks_root(root_dir: Path, notebooks_dir: str = "notebooks") -> Path:
+    return (Path(root_dir).resolve() / notebooks_dir).resolve()
+
+
+def call_name_from_path(nb_path: Path, root_dir: Path, notebooks_dir: str = "notebooks") -> str:
+    """Derive dotted `$` call name from a path under `notebooks/`."""
+    nb_root = notebooks_root(root_dir, notebooks_dir)
+    resolved = nb_path.resolve()
+    try:
+        rel = resolved.relative_to(nb_root)
+    except ValueError:
+        rel = resolved.relative_to(Path(root_dir).resolve())
+    return ".".join(rel.with_suffix("").parts)
+
+
+def resolve_notebook_path(
+    raw_name: str,
+    root_dir: Path,
+    *,
+    notebooks_dir: str = "notebooks",
+    current_dialog: Path | str | None = None,
+) -> tuple[Path, str]:
+    """Resolve `$name` / `$A.B` to `(absolute_path, canonical_call_name)`.
+
+    Rules:
+    - Explicit dotted `$A.B` -> `<notebooks_dir>/A/B.ipynb`.
+    - Bare `$B` -> if `current_dialog` is inside `<notebooks_dir>`, checks its folder first,
+      then `<notebooks_dir>/B.ipynb`. When creating a new bare `$B`, places it alongside
+      `current_dialog` if inside `<notebooks_dir>`, else at `<notebooks_dir>/B.ipynb`.
+    """
+    clean = normalize_call_name(raw_name)
+    if not clean:
+        raise ValueError(f"Invalid notebook call name: {raw_name!r}")
+    nb_root = notebooks_root(root_dir, notebooks_dir)
+    parts = clean.split(".")
+
+    if len(parts) > 1:
+        target = nb_root.joinpath(*parts[:-1], f"{parts[-1]}.ipynb")
+        return target, clean
+
+    # Bare name: check current dialog's subfolder inside `notebooks/` first
+    curr_dir: Path | None = None
+    if current_dialog:
+        cp = Path(current_dialog)
+        if not cp.is_absolute():
+            cp = (Path(root_dir).resolve() / cp).resolve()
+        try:
+            cp.relative_to(nb_root)
+            curr_dir = cp.parent
+        except ValueError:
+            curr_dir = None
+
+    if curr_dir is not None and curr_dir != nb_root:
+        local_cand = curr_dir / f"{parts[0]}.ipynb"
+        if local_cand.is_file():
+            return local_cand, call_name_from_path(local_cand, root_dir, notebooks_dir)
+        root_cand = nb_root / f"{parts[0]}.ipynb"
+        if root_cand.is_file():
+            return root_cand, parts[0]
+        # Neither exists yet -> create flat inside current dialog's folder
+        return local_cand, call_name_from_path(local_cand, root_dir, notebooks_dir)
+
+    target = nb_root / f"{parts[0]}.ipynb"
+    return target, parts[0]
+
+
+def iter_notebooks(root_dir: Path, notebooks_dir: str = "notebooks") -> list[Path]:
+    """Walk `<notebooks_dir>` with directory pruning, returning all `.ipynb` files (following symlinks)."""
+    nb_root = notebooks_root(root_dir, notebooks_dir)
+    if not nb_root.is_dir():
+        return []
+    found: list[Path] = []
+    seen_dirs: set[Path] = set()
+    for dirpath, dirnames, filenames in os.walk(nb_root, followlinks=True):
+        real_dir = Path(dirpath).resolve()
+        if real_dir in seen_dirs:
+            dirnames[:] = []
+            continue
+        seen_dirs.add(real_dir)
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not d.startswith("."))
+        base = Path(dirpath)
+        for fname in sorted(filenames):
+            if fname.endswith(".ipynb") and fname != "CRAFT.ipynb":
+                found.append(base / fname)
+    return sorted(found)
+
+
+def _cell_is_prompt(cell: NotebookNode) -> bool:
+    meta = cell.get("metadata") or {}
+    si = meta.get("solveit") or {}
+    return si.get("msg_type") == "prompt" or meta.get("msg_type") == "prompt"
+
+
+def _cell_is_skipped(cell: NotebookNode) -> bool:
+    meta = cell.get("metadata") or {}
+    si = meta.get("solveit") or {}
+    return bool(si.get("skipped") or meta.get("skipped"))
+
+
+def _cell_is_exported(cell: NotebookNode) -> bool:
+    if cell.get("cell_type") != "code":
+        return False
+    meta = cell.get("metadata") or {}
+    si = meta.get("solveit") or {}
+    if si.get("exported") or meta.get("exported"):
+        return True
+    for ln in str(cell.get("source") or "").splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        return bool(_EXPORT_DIRECTIVE.match(s))
+    return False
+
+
+def messages_to_notebook(messages: list[dict[str, Any]]) -> NotebookNode:
+    """Convert SolveIt `dialoghelper` message dicts into a lossless standard `.ipynb` notebook."""
+    cells: list[NotebookNode] = []
+    for m in messages:
+        msg_type = str(m.get("msg_type") or "code")
+        content = str(m.get("content") or "")
+        output = str(m.get("output") or "")
+        si_meta = {
+            "msg_type": msg_type,
+            "exported": int(bool(m.get("exported", 0))),
+            "skipped": int(bool(m.get("skipped", 0))),
+            "i_collapsed": int(bool(m.get("i_collapsed", 0))),
+            "o_collapsed": int(bool(m.get("o_collapsed", 0))),
+            "heading_collapsed": int(bool(m.get("heading_collapsed", 0))),
+            "pinned": int(bool(m.get("pinned", 0))),
+        }
+        if output:
+            si_meta["output"] = output
+        if msg_type == "code":
+            cell = new_code_cell(content)
+            if output:
+                cell.outputs = [nbformat.v4.new_output("stream", name="stdout", text=output)]
+        else:
+            # Both `note` and `prompt` persist cleanly as markdown cells with full SolveIt metadata
+            cell = new_markdown_cell(content)
+        cell.metadata["solveit"] = si_meta
+        cells.append(cell)
+    return new_notebook(cells=cells, metadata={"litlib_solveit": {"version": 1}})
+
+
+def notebook_to_messages(nb: NotebookNode) -> list[dict[str, Any]]:
+    """Convert a `.ipynb` notebook back into SolveIt `dialoghelper` message specs for unfolding (`$!`)."""
+    msgs: list[dict[str, Any]] = []
+    for cell in nb.cells:
+        si = (cell.get("metadata") or {}).get("solveit") or {}
+        if si.get("msg_type"):
+            msg_type = str(si["msg_type"])
+        else:
+            msg_type = "code" if cell.cell_type == "code" else "note"
+        output = str(si.get("output") or "")
+        if not output and cell.cell_type == "code" and cell.get("outputs"):
+            chunks: list[str] = []
+            for o in cell.outputs:
+                if o.get("text"):
+                    chunks.append(str(o["text"]))
+                elif isinstance(o.get("data"), dict) and o["data"].get("text/plain"):
+                    chunks.append(str(o["data"]["text/plain"]))
+            output = "".join(chunks)
+        msgs.append(
+            {
+                "content": str(cell.source or ""),
+                "msg_type": msg_type,
+                "output": output,
+                "exported": int(bool(si.get("exported", 0))),
+                "skipped": int(bool(si.get("skipped", 0))),
+                "i_collapsed": int(bool(si.get("i_collapsed", 0))),
+                "o_collapsed": int(bool(si.get("o_collapsed", 0))),
+                "heading_collapsed": int(bool(si.get("heading_collapsed", 0))),
+                "pinned": int(bool(si.get("pinned", 0))),
+            }
+        )
+    return msgs
+
+
+def read_notebook(nb_path: Path) -> NotebookNode:
+    return nbformat.read(str(nb_path), as_version=4)
+
+
+def write_notebook(nb: NotebookNode, nb_path: Path) -> Path:
+    nb_path.parent.mkdir(parents=True, exist_ok=True)
+    nbformat.write(nb, str(nb_path))
+    return nb_path
+
+
+def extract_notebook_signature(nb: NotebookNode) -> tuple[ParsedInputs | None, str | None]:
+    """Return `(ParsedInputs | None, return_type | None)` from a notebook."""
+    parsed_in: ParsedInputs | None = None
+    ret_type: str | None = None
+    for cell in nb.cells:
+        if cell.cell_type != "code" or _cell_is_prompt(cell):
+            continue
+        if parsed_in is None:
+            pi = parse_inputs_cell(cell.source)
+            if pi is not None:
+                parsed_in = pi
+        for ln in cell.source.splitlines():
+            rt = parse_return_line(ln)
+            if rt is not None:
+                ret_type = rt.return_type
+    return parsed_in, ret_type
+
+
+def compile_notebook(
+    nb_path: Path,
+    root_dir: Path,
+    *,
+    notebooks_dir: str = "notebooks",
+    force: bool = False,
+) -> CompiledNotebook:
+    """Compile a literate `.ipynb` sub-notebook into `.litlib_cache/compiled/<rel>.py`.
+
+    nbdev-style rule:
+    - If ANY code cell is marked `exported=1` (or `#| export`), only exported cells
+      (plus the inputs signature & `%return` cell) are compiled into the callable.
+    - Otherwise, all non-skipped code cells (never `note` or `prompt` cells) are compiled.
+    """
+    raw_bytes = nb_path.read_bytes()
+    src_hash = hashlib.sha256(raw_bytes).hexdigest()[:16]
+    call_name = call_name_from_path(nb_path, root_dir, notebooks_dir)
+    rel_slug = call_name.replace(".", "/")
+    py_path = Path(root_dir).resolve() / ".litlib_cache" / "compiled" / f"{rel_slug}.py"
+    hash_marker = f"# litlib-source-hash: {src_hash}"
+
+    nb = nbformat.reads(raw_bytes.decode("utf-8"), as_version=4)
+    parsed_in, ret_type = extract_notebook_signature(nb)
+
+    code_cells: list[tuple[int, NotebookNode]] = [
+        (idx, c)
+        for idx, c in enumerate(nb.cells)
+        if c.cell_type == "code" and not _cell_is_prompt(c) and not _cell_is_skipped(c)
+    ]
+    any_exported = any(_cell_is_exported(c) for _, c in code_cells)
+
+    if not force and py_path.is_file():
+        head = py_path.read_text(encoding="utf-8", errors="replace").splitlines()[:3]
+        if hash_marker in head:
+            return CompiledNotebook(
+                call_name=call_name,
+                nb_path=nb_path,
+                py_path=py_path,
+                inputs=parsed_in,
+                return_type=ret_type,
+                used_exported_filter=any_exported,
+                source_hash=src_hash,
+            )
+
+    # Identify inputs cell and last return cell
+    inputs_idx: int | None = None
+    return_idx: int | None = None
+    for idx, c in code_cells:
+        if inputs_idx is None and parse_inputs_cell(c.source) is not None:
+            inputs_idx = idx
+        for ln in c.source.splitlines():
+            if parse_return_line(ln) is not None:
+                return_idx = idx
+
+    hoisted_imports: list[str] = []
+    body_blocks: list[str] = []
+
+    for idx, c in code_cells:
+        is_in = idx == inputs_idx
+        is_ret = idx == return_idx
+        if any_exported and not (_cell_is_exported(c) or is_in or is_ret):
+            continue
+
+        lines = c.source.splitlines()
+        cleaned: list[str] = []
+        for lno, ln in enumerate(lines):
+            # Drop `#| export` header line
+            if lno == 0 and _EXPORT_DIRECTIVE.match(ln):
+                continue
+            # Drop `%inputs` / `%%inputs` / `# inputs:` declaration (moved to function signature)
+            if is_in and lno == 0 and parse_inputs_cell(c.source) is not None:
+                if ln.strip().startswith("%%inputs"):
+                    # Entire %%inputs cell is just parameter specs
+                    cleaned = []
+                    break
+                continue
+            # Hoist `from __future__ import ...` or `from mod import *` to module top-level
+            if _FUTURE_OR_STAR_IMPORT.match(ln):
+                hoisted_imports.append(ln.strip())
+                continue
+            # Rewrite `%return expr` into native Python `return (expr)`
+            ret = parse_return_line(ln)
+            if ret is not None:
+                expr_rw = transform_source(ret.expr).strip()
+                indent = ln[: len(ln) - len(ln.lstrip())]
+                cleaned.append(f"{indent}return ({expr_rw})")
+                continue
+            cleaned.append(ln)
+
+        block_raw = "\n".join(cleaned).strip()
+        if not block_raw:
+            continue
+        block_rw = transform_source(block_raw)
+        body_blocks.append(f"# --- cell {idx} ---\n{block_rw}")
+
+    params_list = [p.format_param() for p in (parsed_in.params if parsed_in else ())]
+    params_sig = ", ".join(params_list)
+    if params_sig:
+        full_sig = f"{params_sig}, *, __litlib__=None"
+    else:
+        full_sig = "*, __litlib__=None"
+
+    body_code = "\n\n".join(body_blocks) if body_blocks else "return None"
+    indented_body = textwrap.indent(body_code, "    ")
+
+    header_lines = [
+        f"# Auto-compiled by litlib_solveit from {call_name}.ipynb",
+        hash_marker,
+    ]
+    if hoisted_imports:
+        header_lines.extend(hoisted_imports)
+    header_lines.append("")
+    header_lines.append(f"def _litlib_entry({full_sig}):")
+    header_lines.append(indented_body)
+    header_lines.append("")
+    py_source = "\n".join(header_lines)
+
+    # Validate syntax BEFORE writing to cache so broken code is never cached!
+    compile(py_source, str(py_path), "exec")
+    py_path.parent.mkdir(parents=True, exist_ok=True)
+    py_path.write_text(py_source, encoding="utf-8")
+
+    return CompiledNotebook(
+        call_name=call_name,
+        nb_path=nb_path,
+        py_path=py_path,
+        inputs=parsed_in,
+        return_type=ret_type,
+        used_exported_filter=any_exported,
+        source_hash=src_hash,
+    )
+
+
+def load_compiled_entry(compiled: CompiledNotebook) -> Any:
+    """Import `_litlib_entry` cleanly from a compiled `.py` file (real file/line tracebacks!)."""
+    mod_name = f"_litlib_compiled_{compiled.call_name.replace('.', '_')}_{compiled.source_hash}"
+    spec = importlib.util.spec_from_file_location(mod_name, str(compiled.py_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not load compiled module at {compiled.py_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod._litlib_entry

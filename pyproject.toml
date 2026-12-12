@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "litlib-solveit"
+version = "0.1.0"
+description = "Minimal literate sub-notebook composition ($call, $!edit, smart search, Mode A inline frames) for SolveIt."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "nbformat>=5.9",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+solveit = ["dialoghelper", "pycachy"]
+
+[project.scripts]
+litlib = "litlib_solveit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
