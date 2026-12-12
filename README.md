@@ -35,7 +35,7 @@ Next time you run `$clean_pos([10, -5, 20])` — from *any* dialog — it execut
 
 - **Top-down literate programming, finally live:** Name the abstraction you wish existed (`$clean_pos(raw)`), step into it with your real live DataFrames/tensors/connections, and `%return` to the main narrative without breaking flow or juggling tabs.
 - **Strict isolation, zero hidden globals:** Temporary variables never leak into your parent dialog, and accidentally referencing an undeclared parent variable or missing `import` fails immediately while you build — guaranteeing every notebook in your library works standalone.
-- **Full literate history + fast execution (`nbdev`-native):** Every `notebooks/*.ipynb` keeps your notes, SolveIt AI prompts, explorations, and outputs intact. Toggle SolveIt's **Export** flag (`#| export`) on core cells to compile *only* the implementation for `$` calls while keeping scratch checks/tests right beside it.
+- **Full literate history + fast execution (`nbdev`-native):** Every `notebooks/*.ipynb` keeps your notes, SolveIt AI prompts, and explorations intact while stripping volatile code outputs for clean git diffs. Toggle SolveIt's **Export** flag (`#| export`) on core cells to compile *only* the implementation for `$` calls while keeping scratch checks/tests right beside it.
 - **Interactive post-mortem debugging:** Calling `$!clean_pos(raw)` — or hitting a runtime error in `$clean_pos(raw)` — unfolds the full literate notebook inline with the exact live inputs bound, so you fix it right where it broke.
 - **Folder-as-namespace + smart search:** `notebooks/stats/zscore.ipynb` is `$stats.zscore(...)`. Search your whole library (or any folder prefix) by intent with `$"normalize vector"` / `$stats."zscore"`, or let SolveIt's AI discover existing helpers with `&litlib_search`.
 
@@ -58,7 +58,7 @@ Open any dialog in that folder — `CRAFT.ipynb` automatically loads `%load_ext 
 | Syntax | What it does |
 |---|---|
 | `res = $foo(x)` / `$stats.zscore(xs)` | Run compiled notebook; unfolds inline if missing or on runtime error |
-| `$!foo(x)` | Unfold existing `notebooks/foo.ipynb` (notes, prompts, outputs) inline to edit |
+| `$!foo(x)` | Unfold existing `notebooks/foo.ipynb` (notes, prompts, code) inline to edit |
 | `$"query"` / `$stats."query"` | Search `notebooks/` (or a subfolder) with BM25 + subtoken late-interaction |
 | `%return expr` | Save git-clean `.ipynb` (strips code outputs, keeps AI prompts), compile, index, restore parent scope |
 | `%revert` | Undo an active inline edit and restore parent scope + dialog cleanly |
@@ -85,6 +85,7 @@ Open any dialog in that folder — `CRAFT.ipynb` automatically loads `%load_ext 
 - `litlib init [--no-autoreload] [--no-pycachy] [--inputs-style meta|comment|magic] [--verbose]`
 - `litlib search "<query>" [--prefix stats]`
 - `litlib index [--force]`
+- `litlib archive <patterns...> [--restore] [--dry-run] [--force]` — move matching notebooks (globs like `qa/*` or dotted `qa.*`) to `notebooks/_archive/` (any `_`-prefixed folder/file stays private and unindexed) with live-caller warnings
 - `litlib clean [paths...]` — strip volatile code outputs, execution counts, and random cell IDs while keeping AI prompt replies & `litlib` metadata (also runs automatically on `%return`)
 - Live tuning inside a dialog: `%litlib_config inputs_style=comment save=true`
 

@@ -1,4 +1,4 @@
-"""CLI for `litlib`: `litlib init`, `litlib clean`, `litlib search`, `litlib index`."""
+"""CLI for `litlib`: `litlib init`, `litlib archive`, `litlib clean`, `litlib search`, `litlib index`."""
 
 from __future__ import annotations
 
@@ -13,7 +13,14 @@ from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
 from litlib.config import CONFIG_FILENAME, PACKAGE_VERSION, LitlibConfig, load_config, save_config
 from litlib.index import NotebookIndex
-from litlib.resolver import clean_notebook_file, iter_notebooks, read_notebook, write_notebook
+from litlib.resolver import (
+    archive_notebooks,
+    clean_notebook_file,
+    iter_notebooks,
+    read_notebook,
+    restore_notebooks,
+    write_notebook,
+)
 
 
 def _cell_hash(source: str) -> str:
@@ -359,6 +366,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.add_argument("paths", nargs="*", help="Specific .ipynb files to clean (default: all under notebooks/)")
     p_clean.add_argument("--dir", default=".", help="Workspace directory")
 
+    p_arch = sub.add_parser(
+        "archive",
+        help="Move matching notebooks into notebooks/_archive/ (or --restore them)",
+    )
+    p_arch.add_argument("patterns", nargs="+", help="Glob or dotted call patterns (e.g. 'qa/*', 'qa.*', 'old_nb')")
+    p_arch.add_argument("--restore", action="store_true", help="Restore matching notebooks from notebooks/_archive/")
+    p_arch.add_argument("-n", "--dry-run", action="store_true", help="Preview matching notebooks without moving files")
+    p_arch.add_argument("--force", action="store_true", help="Archive even if live callers exist (or overwrite on --restore)")
+    p_arch.add_argument("--dir", default=".", help="Workspace directory")
+
     return p
 
 
@@ -427,6 +444,46 @@ def main(argv: list[str] | None = None) -> int:
         targets = [Path(p).resolve() for p in args.paths] if args.paths else iter_notebooks(root, cfg.notebooks_dir)
         cleaned = sum(1 for p in targets if p.is_file() and clean_notebook_file(p))
         print(f"Cleaned {cleaned} of {len(targets)} notebook(s).")
+        return 0
+
+    if args.command == "archive":
+        cfg = load_config(args.dir)
+        root = Path(args.dir).resolve()
+        if args.restore:
+            res = restore_notebooks(
+                root,
+                args.patterns,
+                notebooks_dir=cfg.notebooks_dir,
+                dry_run=bool(args.dry_run),
+                force=bool(args.force),
+            )
+            items = res["restored"]
+            verb = "Would restore" if args.dry_run else "Restored"
+            for item in items:
+                print(f"  {item['src']} -> {item['dst']}")
+            for b in res["blocked"]:
+                print(f"  Skipped {b} (already exists; pass --force to overwrite)")
+            if not args.dry_run and items:
+                NotebookIndex(root, notebooks_dir=cfg.notebooks_dir).refresh()
+            print(f"{verb} {len(items)} notebook(s).")
+            return 0
+
+        res = archive_notebooks(
+            root,
+            args.patterns,
+            notebooks_dir=cfg.notebooks_dir,
+            dry_run=bool(args.dry_run),
+            force=bool(args.force),
+        )
+        items = res["moved"]
+        verb = "Would archive" if args.dry_run else "Archived"
+        for item in items:
+            print(f"  {item['src']} -> {item['dst']}")
+        for cname, callers in res["blocked"].items():
+            print(f"  Skipped ${cname} (referenced by: {', '.join(callers)}; pass --force to archive anyway)")
+        if not args.dry_run and items:
+            NotebookIndex(root, notebooks_dir=cfg.notebooks_dir).refresh()
+        print(f"{verb} {len(items)} notebook(s).")
         return 0
 
     return 1

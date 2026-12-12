@@ -1009,6 +1009,88 @@ def test_git_clean_return_and_cli_clean(tmp_path: Path, capsys: pytest.CaptureFi
     assert cleaned.cells[1].metadata == {"solveit": {"exported": 1}}
 
 
+def test_private_underscore_and_archive_restore(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+
+    # 1. `_`-prefixed folders and files are hidden from `iter_notebooks` & search, yet directly callable!
+    write_notebook(
+        messages_to_notebook([{"msg_type": "note", "content": "Public clean helper"}, {"msg_type": "code", "content": "%return x + 1"}], inputs_spec="x"),
+        tmp_path / "notebooks" / "qa" / "step_a.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook([{"msg_type": "note", "content": "Unique beta multiplier"}, {"msg_type": "code", "content": "%return $qa.step_a(x) * 2"}], inputs_spec="x"),
+        tmp_path / "notebooks" / "qa" / "step_b.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook([{"msg_type": "note", "content": "Secret private helper"}, {"msg_type": "code", "content": "%return x * 10"}], inputs_spec="x"),
+        tmp_path / "notebooks" / "qa" / "_secret.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook([{"msg_type": "note", "content": "Draft experiment"}, {"msg_type": "code", "content": "%return 42"}]),
+        tmp_path / "notebooks" / "_drafts" / "exp1.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return $qa.step_a(x) + 5"}], inputs_spec="x"),
+        tmp_path / "notebooks" / "live_caller.ipynb",
+    )
+
+    idx = NotebookIndex(tmp_path)
+    assert idx.refresh() == 3  # ONLY qa/step_a, qa/step_b, live_caller (skips _secret.ipynb & _drafts/!)
+    assert len(idx.search("secret private")) == 0
+    assert len(idx.search("draft experiment")) == 0
+    # Explicit calls to `_`-prefixed notebooks still execute normally
+    assert ip.run_cell("$qa._secret(3)") == 30
+    assert ip.run_cell("$_drafts.exp1()") == 42
+
+    # Compile `qa.step_a` & `qa.step_b` so we can verify compiled cache pruning on archive
+    assert ip.run_cell("$qa.step_b(4)") == 10
+    assert (tmp_path / ".litlib_cache" / "compiled" / "qa" / "step_a.py").is_file()
+    assert (tmp_path / ".litlib_cache" / "compiled" / "qa" / "step_b.py").is_file()
+
+    # 2. `--dry-run` previews without moving, and live-caller check blocks `qa.step_a` (called by `live_caller`)!
+    assert cli_main(["archive", "qa/*", "--dry-run", "--dir", str(tmp_path)]) == 0
+    dry_out = capsys.readouterr().out
+    assert "qa/step_b.ipynb -> _archive/qa/step_b.ipynb" in dry_out
+    assert "Skipped $qa.step_a (referenced by: live_caller" in dry_out
+    assert (tmp_path / "notebooks" / "qa" / "step_b.ipynb").is_file()  # untouched by dry-run
+
+    # 3. Actual archive (dotted pattern `qa.*`) moves `step_b`, blocks `step_a`, prunes compiled cache & index!
+    assert cli_main(["archive", "qa.*", "--dir", str(tmp_path)]) == 0
+    arch_out = capsys.readouterr().out
+    assert "Archived 1 notebook(s)." in arch_out
+    assert (tmp_path / "notebooks" / "_archive" / "qa" / "step_b.ipynb").is_file()
+    assert not (tmp_path / "notebooks" / "qa" / "step_b.ipynb").exists()
+    assert not (tmp_path / ".litlib_cache" / "compiled" / "qa" / "step_b.py").exists()
+    assert (tmp_path / "notebooks" / "qa" / "step_a.ipynb").is_file()  # protected by live_caller!
+    assert len(NotebookIndex(tmp_path).search("Unique beta multiplier")) == 0
+
+    # 4. `--force` archives `qa.step_a` even with live caller
+    assert cli_main(["archive", "qa.step_a", "--force", "--dir", str(tmp_path)]) == 0
+    assert "Archived 1 notebook(s)." in capsys.readouterr().out
+    assert (tmp_path / "notebooks" / "_archive" / "qa" / "step_a.ipynb").is_file()
+    assert not (tmp_path / ".litlib_cache" / "compiled" / "qa" / "step_a.py").exists()
+
+    # 5. Collision safety: re-creating and archiving `qa/step_a` again writes a timestamped copy (no overwrite!)
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return 999"}]),
+        tmp_path / "notebooks" / "qa" / "step_a.ipynb",
+    )
+    assert cli_main(["archive", "qa/step_a", "--force", "--dir", str(tmp_path)]) == 0
+    capsys.readouterr()
+    archived_step_a = sorted((tmp_path / "notebooks" / "_archive" / "qa").glob("step_a*.ipynb"))
+    assert len(archived_step_a) == 2
+
+    # 6. `--restore` brings `qa/step_b` back into `notebooks/qa/` and re-indexes it!
+    assert cli_main(["archive", "--restore", "qa/step_b", "--dir", str(tmp_path)]) == 0
+    assert "Restored 1 notebook(s)." in capsys.readouterr().out
+    assert (tmp_path / "notebooks" / "qa" / "step_b.ipynb").is_file()
+    assert not (tmp_path / "notebooks" / "_archive" / "qa" / "step_b.ipynb").exists()
+    assert len(NotebookIndex(tmp_path).search("Unique beta multiplier")) == 1
+
+    unload_ipython_extension(ip)
+
+
+
 
 
 
