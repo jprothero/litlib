@@ -13,7 +13,7 @@ In a SolveIt terminal (inside `/app/data` or your project folder):
 ```bash
 git clone <your-private-repo-url> litlib_solveit
 pip install -e ./litlib_solveit
-litlib init .
+litlib init
 ```
 
 `litlib init .` creates:

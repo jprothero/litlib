@@ -60,16 +60,21 @@ class LitlibConfig:
 
 
 def detect_workspace_root(root_dir: Path | str | None = None) -> Path:
-    """Resolve workspace root: explicit arg > JUPYGATE_ROOT > nearest ancestor with `.litlib.toml` > CWD."""
+    """Resolve workspace root: explicit arg > nearest ancestor of CWD/dialog with `.litlib.toml` > CWD > JUPYGATE_ROOT."""
     if root_dir is not None:
         return Path(root_dir).resolve()
-    env_root = os.environ.get("JUPYGATE_ROOT")
-    if env_root:
-        return Path(env_root).resolve()
     cwd = Path.cwd().resolve()
-    for cand in (cwd, *cwd.parents):
-        if (cand / CONFIG_FILENAME).is_file():
-            return cand
+    search_starts: list[Path] = [cwd]
+    env_root = os.environ.get("JUPYGATE_ROOT")
+    env_dlg = os.environ.get("JUPYGATE_KERNEL_PATH")
+    if env_root and env_dlg:
+        dlg_dir = (Path(env_root) / env_dlg).resolve().parent
+        if dlg_dir not in search_starts:
+            search_starts.insert(0, dlg_dir)
+    for start in search_starts:
+        for cand in (start, *start.parents):
+            if (cand / CONFIG_FILENAME).is_file():
+                return cand
     return cwd
 
 

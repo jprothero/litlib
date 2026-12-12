@@ -804,4 +804,17 @@ def test_edit_updates_mismatched_inputs_and_preserves_matching_defaults(tmp_path
     ip.run_cell("%revert")
 
 
+def test_detect_workspace_root_prefers_local_project_over_jupygate_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A project subfolder with `.litlib.toml` wins over `JUPYGATE_ROOT`."""
+    from litlib_solveit.config import detect_workspace_root
+
+    proj = tmp_path / "my_proj"
+    proj.mkdir()
+    assert cli_main(["init", str(proj)]) == 0
+    monkeypatch.setenv("JUPYGATE_ROOT", str(tmp_path))
+    monkeypatch.setenv("JUPYGATE_KERNEL_PATH", "my_proj/work.ipynb")
+    monkeypatch.chdir(tmp_path)
+    assert detect_workspace_root() == proj.resolve()
+
+
 
