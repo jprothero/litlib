@@ -408,11 +408,11 @@ class NotebookIndex:
                 b_score += idf * ((tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dlen / avg_dl)))
             bm25_scores[e.call_name] = b_score
 
-            # 2. Subtoken late-interaction MaxSim (prioritizing name + notes, fallback to code)
+            # 2. Subtoken late-interaction MaxSim (prioritizing name + notes; code weighted lower so local vars like `out` don't match `outer`)
             name_sim = _subtoken_maxsim(q_tokens, e.name_tokens)
             note_sim = _subtoken_maxsim(q_tokens, e.note_tokens)
             code_sim = _subtoken_maxsim(q_tokens, e.code_tokens)
-            maxsim_scores[e.call_name] = max(name_sim, 0.9 * note_sim, 0.8 * code_sim)
+            maxsim_scores[e.call_name] = max(name_sim, 0.9 * note_sim, 0.5 * code_sim)
             leaf_tokens = _subtokenize(e.call_name.rsplit(".", 1)[-1])
             peak_name_scores[e.call_name] = _peak_name_sim(q_tokens, leaf_tokens)
 

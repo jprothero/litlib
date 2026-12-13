@@ -390,7 +390,10 @@ def test_bm25_subtoken_maxsim_search_and_prefix_filtering(tmp_path: Path) -> Non
 
     # Strong name-token match (`positive` <-> `pos` in `clean_pos`) surfaces even in a 3-word query with no notes!
     write_notebook(
-        messages_to_notebook([{"msg_type": "code", "content": "%return [x for x in raw if x > 0]"}], inputs_spec="raw"),
+        messages_to_notebook(
+            [{"msg_type": "code", "content": "out = [x for x in raw if x > 0]\n%return out"}],
+            inputs_spec="raw",
+        ),
         tmp_path / "notebooks" / "qa" / "clean_pos.ipynb",
     )
     write_notebook(
@@ -399,9 +402,10 @@ def test_bm25_subtoken_maxsim_search_and_prefix_filtering(tmp_path: Path) -> Non
     )
     res_pos = idx.search("filter positive numbers", prefix="qa")
     assert res_pos and res_pos[0].call_name == "qa.clean_pos"
-    # Dotted exact query `$"qa.outer"` must NOT dump every other `qa.*` sibling!
+    # Dotted exact query `$"qa.outer"` AND `$qa."outer"` must NOT match `clean_pos` just because it has a local var `out`!
     res_exact = idx.search("qa.outer")
     assert [h.call_name for h in res_exact] == ["qa.outer"]
+    assert [h.call_name for h in idx.search("outer", prefix="qa")] == ["qa.outer"]
     # Unrelated query still returns 0 hits (no noise!)
     assert len(idx.search("completely unrelated query", prefix="qa")) == 0
 
