@@ -222,31 +222,6 @@ class SearchResults:
         rows: list[str] = []
         n_hits = len(self.hits)
         for idx, h in enumerate(self.hits):
-            link_html = (
-                '<span style="color:#94a3b8;font-size:11.5px;'
-                'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">'
-                f"{html.escape(h.rel_path)}</span>"
-            )
-            if self._link_fn is not None:
-                try:
-                    raw_link = self._link_fn(h.rel_path)
-                    if raw_link:
-                        m_href = re.search(r'href\s*=\s*["\']([^"\']+)["\']', raw_link)
-                        url = m_href.group(1) if m_href else (None if raw_link.lstrip().startswith("<") else raw_link)
-                        if url:
-                            link_html = (
-                                f'<a href="{html.escape(url)}" target="_blank" '
-                                'style="font-size:11.5px;color:#2563eb;text-decoration:none;'
-                                'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">'
-                                f'{html.escape(h.rel_path)} ↗</a>'
-                            )
-                        else:
-                            link_html = (
-                                '<span style="font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">'
-                                f"{raw_link}</span>"
-                            )
-                except Exception:
-                    pass
             lead_html = (
                 '<div style="color:#64748b;font-size:12.5px;margin-top:2px;font-family:inherit;">'
                 f"{html.escape(h.lead)}</div>"
@@ -257,13 +232,11 @@ class SearchResults:
             call_sig = f"${h.call_name}{h.signature}"
             rows.append(
                 f'<div style="padding:5px 0;{border_css}">'
-                '<div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;">'
                 '<span title="Click to copy" style="cursor:pointer;'
                 'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;" '
                 f'onclick="navigator.clipboard&&navigator.clipboard.writeText({html.escape(json.dumps(call_sig))})">'
                 f'<strong style="color:#0f172a;font-weight:600;">${html.escape(h.call_name)}</strong>'
                 f'<span style="color:#475569;">{html.escape(h.signature)}</span></span>'
-                f"{link_html}</div>"
                 f"{lead_html}</div>"
             )
         count_lbl = "1 match" if n_hits == 1 else f"{n_hits} matches"

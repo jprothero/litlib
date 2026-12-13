@@ -377,7 +377,7 @@ def test_bm25_subtoken_maxsim_search_and_prefix_filtering(tmp_path: Path) -> Non
     res = idx.search("normalizing zscore", link_fn=lambda p: f"/d/{p}")
     assert res and res[0].call_name == "stats.zscore"
     assert res[0].maxsim_score > 0.7
-    assert 'href="/d/notebooks/stats/zscore.ipynb"' in res._repr_html_() and "notebooks/stats/zscore.ipynb ↗" in res._repr_html_()
+    assert "$stats.zscore" in res._repr_html_() and "<a " not in res._repr_html_()
 
     # Folder prefix filters cleanly
     res_io = idx.search("parse", prefix="io")
@@ -689,8 +689,7 @@ def test_async_dialoghelper_bridge_unwraps_via_run_sync(tmp_path: Path) -> None:
     inner.current_id = ret_m["id"]
     assert ip.run_cell("%return x * 2") == 42
     assert ip.user_ns["y"] == 42
-    assert 'href="/d/notebooks/double.ipynb"' in rt.search("double")._repr_html_()
-    assert "notebooks/double.ipynb ↗" in rt.search("double")._repr_html_()
+    assert "$double" in rt.search("double")._repr_html_() and "<a " not in rt.search("double")._repr_html_()
 
 
 def test_default_delete_body_focus_and_multi_dollar_pause_auto_resume(tmp_path: Path) -> None:
