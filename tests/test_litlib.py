@@ -1770,6 +1770,64 @@ def test_copyable_call_snippet_tuple_types_and_strict_input_typing(tmp_path: Pat
     unload_ipython_extension(ip)
 
 
+def test_inline_call_site_type_annotations(tmp_path: Path) -> None:
+    """`$fn(xs: list[float], factor: float = 2.0)` creates typed helpers, `$` asserts match, and `$!` updates types."""
+    # 1. Transform preserves slices, dicts, lambdas, and walrus while stripping inline call-site type annotations
+    t1 = transform_source("scaled = $tyqa.scale(xs: list[float], factor: float = 2.0)")
+    assert "_arg_types=('list[float]',)" in t1
+    assert "_kw_types={'factor': 'float'}" in t1
+    assert "_kw_literals=('factor',)" in t1
+    t2 = transform_source("res = $fn(arr[1:3], {'a': 1}, lambda z: z + 1)")
+    assert "_arg_types" not in t2 and "_kw_types" not in t2
+
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+    ip.user_ns["xs"] = [1.0, 2.0, 3.0]
+
+    # 2. Typo or runtime mismatch on inline call-site annotation fails fast BEFORE unfolding!
+    with pytest.raises(TypeError, match="invalid input type 'flo'"):
+        ip.run_cell("$bad_typo(xs: flo)")
+    assert len(rt._frame_stack) == 0
+    with pytest.raises(TypeError, match="doesn't match annotation 'int'"):
+        ip.run_cell("$bad_val(xs: int)")
+    assert len(rt._frame_stack) == 0
+
+    # 3. Create new helper with inline call-site annotations -> zero `# inputs:` boilerplate needed!
+    m_new = dh.add_msg("scaled = $scale(xs: list[float], factor: float = 2.0)", msg_type="code")
+    dh.current_id = m_new
+    ip.run_cell("scaled = $scale(xs: list[float], factor: float = 2.0)")
+    assert len(rt._frame_stack) == 1
+    assert rt._frame_stack[0].inputs_spec == "xs: list[float], factor: float = 2.0"
+    ret_m = next(m for m in dh.msgs if m["content"].strip() == "%return")
+    dh.update_msg(ret_m["id"], content="%return [x * float(factor) for x in xs] -> list[float]")
+    dh.current_id = ret_m["id"]
+    assert ip.run_cell("%return [x * float(factor) for x in xs] -> list[float]") == [2.0, 4.0, 6.0]
+
+    # 4. Calling existing `$scale(...)`:
+    #    - Plain call without annotations works & enforces types
+    assert ip.run_cell("$scale([2.0, 3.0])") == [4.0, 6.0]
+    #    - Matching call-site annotation passes cleanly (whitespace-insensitive!)
+    assert ip.run_cell("$scale(xs: list[float], factor: float = 3.0)") == [3.0, 6.0, 9.0]
+    #    - Diverging call-site annotation raises TypeError with `$!` hint and does NOT unfold!
+    with pytest.raises(TypeError, match="does not match existing 'xs: list\\[float\\]'"):
+        ip.run_cell("$scale(xs: list[int], factor=2.0)")
+    assert len(rt._frame_stack) == 0
+
+    # 5. `$!` with inline call-site annotation UPDATES the function's type contract cleanly!
+    m_edit = dh.add_msg('scaled2 = $!scale(xs, factor: float | str = "3")', msg_type="code")
+    dh.current_id = m_edit
+    ip.run_cell('scaled2 = $!scale(xs, factor: float | str = "3")')
+    assert len(rt._frame_stack) == 1
+    assert rt._frame_stack[0].inputs_spec == "xs: list[float], factor: float | str = 2.0"
+    ret_m2 = next(m for m in dh.msgs if m["content"].strip().startswith("%return [x * float(factor)"))
+    dh.current_id = ret_m2["id"]
+    assert ip.run_cell("%return [x * float(factor) for x in xs] -> list[float]") == [3.0, 6.0, 9.0]
+    # Now both normal `$scale(xs, factor="4")` and matching `$scale(xs, factor: float|str = "4")` pass!
+    assert ip.run_cell('$scale([1.0, 2.0], factor="4")') == [4.0, 8.0]
+    assert ip.run_cell('$scale(xs, factor: float|str = "5")') == [5.0, 10.0, 15.0]
+
+    unload_ipython_extension(ip)
+
+
 
 
 

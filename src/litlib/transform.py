@@ -288,6 +288,76 @@ def _is_scalar_literal_ast(node: ast.AST) -> bool:
     return False
 
 
+def _split_top_level_colon_and_eq(part: str) -> tuple[int, int]:
+    """Return `(colon_idx, eq_idx)` at nesting depth 0 (ignoring `:=`, `==`, `!=`, `<=`, `>=`, strings, comments)."""
+    depth = 0
+    i = 0
+    n = len(part)
+    colon_idx = -1
+    eq_idx = -1
+    while i < n:
+        ch = part[i]
+        if ch in ("'", '"'):
+            i = _skip_string(part, i)
+            continue
+        if ch == "#":
+            nl = part.find("\n", i)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            if ch == ":" and colon_idx == -1 and eq_idx == -1:
+                if i + 1 < n and part[i + 1] == "=":
+                    i += 2
+                    continue
+                colon_idx = i
+            elif ch == "=" and eq_idx == -1:
+                prev = part[i - 1] if i > 0 else ""
+                nxt = part[i + 1] if i + 1 < n else ""
+                if prev not in ("=", "!", "<", ">", ":") and nxt != "=":
+                    eq_idx = i
+        i += 1
+    return colon_idx, eq_idx
+
+
+def _strip_call_arg_annotations(args_src: str) -> tuple[str, tuple[str, ...], dict[str, str]]:
+    """Strip inline call-site type annotations (`xs: list[float]`, `factor: float = 2.0`) into valid Python args + metadata."""
+    cleaned_parts: list[str] = []
+    pos_types: list[str] = []
+    kw_types: dict[str, str] = {}
+    for part in _split_top_level_commas(args_src):
+        if part.startswith("*"):
+            cleaned_parts.append(part)
+            continue
+        if re.match(r"^lambda\b", part):
+            cleaned_parts.append(part)
+            pos_types.append("")
+            continue
+        colon_idx, eq_idx = _split_top_level_colon_and_eq(part)
+        if colon_idx != -1 and eq_idx != -1 and colon_idx < eq_idx:
+            kw_name = part[:colon_idx].strip()
+            ann = part[colon_idx + 1 : eq_idx].strip()
+            val_expr = part[eq_idx + 1 :].strip()
+            if kw_name.isidentifier() and ann and val_expr:
+                cleaned_parts.append(f"{kw_name}={val_expr}")
+                kw_types[kw_name] = ann
+                continue
+        elif colon_idx != -1 and eq_idx == -1:
+            expr = part[:colon_idx].strip()
+            ann = part[colon_idx + 1 :].strip()
+            if expr and ann:
+                cleaned_parts.append(expr)
+                pos_types.append(ann)
+                continue
+        cleaned_parts.append(part)
+        if eq_idx == -1:
+            pos_types.append("")
+    return ", ".join(cleaned_parts), tuple(pos_types), kw_types
+
+
 def _extract_call_arg_meta(args_src: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return `(positional_arg_names, literal_kwarg_names)` parsed directly from the call-site AST."""
     names: list[str] = []
@@ -381,8 +451,9 @@ def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_
             close_idx = _scan_balanced_parens(code, ws)
             if close_idx != -1:
                 inner_raw = code[ws + 1 : close_idx]
-                inner_rewritten = _rewrite_dollar_exprs(inner_raw, strip_edit=strip_edit).strip()
-                arg_names, kw_literals = _extract_call_arg_meta(inner_raw)
+                inner_clean, arg_types, kw_types = _strip_call_arg_annotations(inner_raw)
+                inner_rewritten = _rewrite_dollar_exprs(inner_clean, strip_edit=strip_edit).strip()
+                arg_names, kw_literals = _extract_call_arg_meta(inner_clean)
                 extras: list[str] = []
                 if is_edit and not strip_edit:
                     extras.append("_edit=True")
@@ -393,6 +464,10 @@ def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_
                     extras.append(f"_arg_names={arg_names!r}")
                 if kw_literals:
                     extras.append(f"_kw_literals={kw_literals!r}")
+                if arg_types and any(arg_types):
+                    extras.append(f"_arg_types={arg_types!r}")
+                if kw_types:
+                    extras.append(f"_kw_types={kw_types!r}")
                 call_parts = [repr(name)]
                 if inner_rewritten:
                     call_parts.append(inner_rewritten)

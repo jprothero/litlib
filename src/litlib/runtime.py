@@ -175,12 +175,16 @@ class _LitlibPendingUnfold(Exception):
         top: bool = True,
         arg_names: tuple[str, ...] = (),
         kw_literals: tuple[str, ...] = (),
+        arg_types: tuple[str, ...] = (),
+        kw_types: dict[str, str] | None = None,
         tb: str = "",
     ) -> None:
         why = f" after {type(exc).__name__}: {exc}" if exc is not None else ""
         super().__init__(f"${call_name} needs an inline unfold{why}; run it from a top-level cell")
         self.call_name, self.nb_path, self.args, self.kwargs, self.exc = call_name, nb_path, args, kwargs, exc
         self.is_edit, self.top, self.arg_names, self.kw_literals, self.tb = is_edit, top, arg_names, kw_literals, tb
+        self.arg_types = arg_types
+        self.kw_types = dict(kw_types) if kw_types else {}
 
 
 def _run_now(coro: Any) -> Any:
@@ -981,11 +985,14 @@ class LitlibRuntime:
         existing_inputs: ParsedInputs | None,
         arg_names: tuple[str, ...],
         kw_literals: tuple[str, ...] = (),
+        arg_types: tuple[str, ...] = (),
+        kw_types: dict[str, str] | None = None,
         explicit_edit: bool = False,
         call_name: str = "",
     ) -> tuple[dict[str, Any], str, bool]:
         """Bind call arguments into `(inputs_dict, inputs_spec_str, sig_changed)` for inline unfolding."""
         kw_literal_set = set(kw_literals)
+        kw_type_map = dict(kw_types or {})
         if existing_inputs is not None and existing_inputs.params:
             # Build a real Python signature so positional/keyword/default binding matches Python exactly
             sig_params: list[inspect.Parameter] = []
@@ -1003,20 +1010,29 @@ class LitlibRuntime:
             try:
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
-                if explicit_edit and kw_literal_set:
-                    # If an explicit `$!fn(xs, factor=2)` supplies a literal default for a param that
-                    # currently has no default, adopt it cleanly (without clobbering existing defaults).
+                if explicit_edit and (kw_literal_set or any(arg_types) or kw_type_map):
+                    # On explicit `$!fn(...)`: adopt literal defaults for params without defaults, AND
+                    # update parameter type annotations whenever inline `arg: Type` overrides are supplied.
                     upgraded: list[tuple[str, str | None, str | None]] = []
-                    added_default = False
-                    for p in existing_inputs.params:
+                    changed = False
+                    for idx, p in enumerate(existing_inputs.params):
+                        ann = p.annotation
                         dflt = p.default_expr
+                        call_ann: str | None = None
+                        if p.name in kw_type_map:
+                            call_ann = kw_type_map[p.name]
+                        elif idx < len(args) and idx < len(arg_types) and arg_types[idx]:
+                            call_ann = arg_types[idx]
+                        if call_ann and self._normalize_type_str(call_ann) != self._normalize_type_str(ann):
+                            ann = call_ann
+                            changed = True
                         if dflt is None and p.name in kw_literal_set and p.name in kwargs:
                             inferred = self._infer_literal_default(kwargs[p.name])
                             if inferred is not None:
                                 dflt = inferred
-                                added_default = True
-                        upgraded.append((p.name, p.annotation, dflt))
-                    if added_default:
+                                changed = True
+                        upgraded.append((p.name, ann, dflt))
+                    if changed:
                         new_spec = self._format_valid_signature(upgraded)
                         if new_spec != existing_inputs.raw_spec:
                             return dict(bound.arguments), new_spec, True
@@ -1026,6 +1042,7 @@ class LitlibRuntime:
                 # rebuild inputs from the new call args while preserving annotations for matching param names.
                 existing_by_name = {p.name: p for p in existing_inputs.params}
                 out: dict[str, Any] = {}
+                pos_ann_by_name: dict[str, str] = {}
                 used: set[str] = set()
                 for idx, val in enumerate(args):
                     if idx < len(arg_names) and arg_names[idx]:
@@ -1046,18 +1063,21 @@ class LitlibRuntime:
                         suffix += 1
                     used.add(nm)
                     out[nm] = val
+                    if idx < len(arg_types) and arg_types[idx]:
+                        pos_ann_by_name[nm] = arg_types[idx]
                 out.update(kwargs)
                 # Build `(name, annotation, default_expr)` preserving annotations & trailing defaults safely
                 param_items: list[tuple[str, str | None, str | None]] = []
                 for k in out.keys():
+                    override_ann = kw_type_map.get(k) or pos_ann_by_name.get(k)
                     if k in existing_by_name:
                         ep = existing_by_name[k]
-                        param_items.append((k, ep.annotation, ep.default_expr))
+                        param_items.append((k, override_ann or ep.annotation, ep.default_expr))
                     elif k in kwargs:
                         dflt = self._infer_literal_default(kwargs[k]) if k in kw_literal_set else None
-                        param_items.append((k, None, dflt))
+                        param_items.append((k, override_ann, dflt))
                     else:
-                        param_items.append((k, None, None))
+                        param_items.append((k, override_ann, None))
                 return out, self._format_valid_signature(param_items), True
 
         bound_map: dict[str, Any] = {}
@@ -1080,12 +1100,13 @@ class LitlibRuntime:
                 suffix += 1
             used_new.add(nm)
             bound_map[nm] = val
-            pos_items.append((nm, None, None))
+            ann = arg_types[idx] if idx < len(arg_types) and arg_types[idx] else None
+            pos_items.append((nm, ann, None))
         kw_items: list[tuple[str, str | None, str | None]] = []
         for k, v in kwargs.items():
             bound_map[k] = v
             dflt = self._infer_literal_default(v) if k in kw_literal_set else None
-            kw_items.append((k, None, dflt))
+            kw_items.append((k, kw_type_map.get(k), dflt))
         # If an existing notebook had 0 inputs (`# inputs:`) and is now called with args, mark sig_changed!
         sig_changed = bool(bound_map) and (existing_inputs is not None)
         spec_str = self._format_valid_signature(pos_items + kw_items)
@@ -1263,6 +1284,47 @@ class LitlibRuntime:
                 mismatches.append(f"`{p.name}` (got `{type(val).__name__}`, annotated `{p.annotation.strip()}`)")
         return mismatches
 
+    @staticmethod
+    def _normalize_type_str(ann: str | None) -> str:
+        """Canonicalize a type annotation string (e.g. `float|str` == `float | str`) for comparison."""
+        if not ann or not ann.strip():
+            return ""
+        s = ann.strip()
+        try:
+            return ast.unparse(ast.parse(s, mode="eval"))
+        except SyntaxError:
+            return s
+
+    @classmethod
+    def _validate_call_site_annotations(
+        cls,
+        call_name: str,
+        compiled_inputs: ParsedInputs,
+        args: tuple[Any, ...],
+        arg_types: tuple[str, ...],
+        kw_types: dict[str, str],
+    ) -> None:
+        """On normal `$fn(x: T)` calls, assert call-site annotations match the existing function's signature."""
+        if not (any(arg_types) or kw_types):
+            return
+        by_name = {p.name: p for p in compiled_inputs.params}
+        sig_str = compiled_inputs.signature_str()
+        checks: list[tuple[str, str]] = []
+        for idx, ann in enumerate(arg_types):
+            if ann and idx < len(args) and idx < len(compiled_inputs.params):
+                checks.append((compiled_inputs.params[idx].name, ann))
+        for k, ann in kw_types.items():
+            if ann and k in by_name:
+                checks.append((k, ann))
+        for pname, call_ann in checks:
+            existing_ann = by_name[pname].annotation
+            if cls._normalize_type_str(call_ann) != cls._normalize_type_str(existing_ann):
+                existing_disp = f"'{pname}: {existing_ann}'" if existing_ann else f"untyped '{pname}'"
+                raise TypeError(
+                    f"${call_name}{sig_str}: call-site annotation '{pname}: {call_ann}' does not match existing {existing_disp}\n"
+                    f"Tip: run `$!{call_name}(...)` to update its input types inline."
+                )
+
     @classmethod
     def _validate_call_args(
         cls,
@@ -1311,6 +1373,8 @@ class LitlibRuntime:
         _assign: str | None = None,
         _arg_names: tuple[str, ...] = (),
         _kw_literals: tuple[str, ...] = (),
+        _arg_types: tuple[str, ...] = (),
+        _kw_types: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> Any:
         """Execute `$name(...)` via its compiled module; raise `_LitlibPendingUnfold` when it must unfold inline.
@@ -1335,6 +1399,8 @@ class LitlibRuntime:
                 top=self._call_depth == 0,
                 arg_names=_arg_names,
                 kw_literals=_kw_literals,
+                arg_types=_arg_types,
+                kw_types=_kw_types,
             )
 
         # 2. Existing notebook -> compile, validate call-boundary args/types cleanly (no auto-unfold on bad call args!),
@@ -1353,10 +1419,13 @@ class LitlibRuntime:
                 top=self._call_depth == 0,
                 arg_names=_arg_names,
                 kw_literals=_kw_literals,
+                arg_types=_arg_types,
+                kw_types=_kw_types,
                 tb=traceback.format_exc(),
             ) from exc
 
         self._validate_call_args(call_name, entry_fn, args, kwargs)
+        self._validate_call_site_annotations(call_name, compiled.inputs, args, _arg_types, _kw_types or {})
 
         self._call_depth += 1
         try:
@@ -1377,6 +1446,8 @@ class LitlibRuntime:
                 top=self._call_depth == 1,
                 arg_names=_arg_names,
                 kw_literals=_kw_literals,
+                arg_types=_arg_types,
+                kw_types=_kw_types,
                 tb=traceback.format_exc(),
             ) from exc
         finally:
@@ -1390,6 +1461,8 @@ class LitlibRuntime:
         _assign: str | None = None,
         _arg_names: tuple[str, ...] = (),
         _kw_literals: tuple[str, ...] = (),
+        _arg_types: tuple[str, ...] = (),
+        _kw_types: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> Any:
         """Top-level `$name(...)`: run `call()`, unfolding inline on the kernel's own loop when it must."""
@@ -1414,6 +1487,8 @@ class LitlibRuntime:
                 _assign=_assign,
                 _arg_names=_arg_names,
                 _kw_literals=_kw_literals,
+                _arg_types=_arg_types,
+                _kw_types=_kw_types,
                 **kwargs,
             )
         except _LitlibPendingUnfold as p:
@@ -1426,6 +1501,8 @@ class LitlibRuntime:
                 assign_target=_assign if p.top else None,
                 arg_names=p.arg_names,
                 kw_literals=p.kw_literals,
+                arg_types=p.arg_types,
+                kw_types=p.kw_types,
                 is_edit=p.is_edit,
                 error_summary=err,
                 force_replay=not p.top,
@@ -1495,6 +1572,8 @@ class LitlibRuntime:
         assign_target: str | None,
         arg_names: tuple[str, ...],
         kw_literals: tuple[str, ...] = (),
+        arg_types: tuple[str, ...] = (),
+        kw_types: dict[str, str] | None = None,
         is_edit: bool,
         error_summary: str | None = None,
         force_replay: bool = False,
@@ -1509,9 +1588,30 @@ class LitlibRuntime:
             existing_inputs=existing_inputs,
             arg_names=arg_names,
             kw_literals=kw_literals,
+            arg_types=arg_types,
+            kw_types=kw_types,
             explicit_edit=explicit_edit,
             call_name=call_name,
         )
+        # If inline call-site type annotations (`$fn(xs: list[float])` or `$!fn(xs: list[float])`) were supplied,
+        # validate those supplied annotations immediately BEFORE unfolding so typos (`xs: flo`) or value mismatches fail fast!
+        if any(arg_types) or kw_types:
+            parsed_all = parse_inputs_spec(inputs_spec, style="meta")
+            supplied_names = set((kw_types or {}).keys())
+            for idx, ann in enumerate(arg_types):
+                if ann and idx < len(parsed_all.params):
+                    supplied_names.add(parsed_all.params[idx].name)
+            supplied_only = ParsedInputs(
+                params=tuple(p for p in parsed_all.params if p.name in supplied_names),
+                raw_spec=inputs_spec,
+                style="meta",
+            )
+            self._validate_input_annotations(
+                call_name,
+                supplied_only,
+                inputs_bound,
+                self.ip.user_ns if self.ip is not None else None,
+            )
 
         caller_msgid = await self.dh.current_msgid()
         caller_source: str | None = None
