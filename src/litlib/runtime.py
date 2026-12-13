@@ -202,25 +202,26 @@ class _LitlibCard:
         return f"{base}\n{self.traceback_text}" if self.traceback_text else base
 
     def _repr_html_(self) -> str:
-        colors = {
-            "indigo": ("#c7d2fe", "#eef2ff", "#312e81"),
-            "emerald": ("#a7f3d0", "#ecfdf5", "#065f46"),
-            "rose": ("#fecdd3", "#fff1f2", "#9f1239"),
-            "amber": ("#fde68a", "#fffbeb", "#92400e"),
+        accents = {
+            "indigo": ("#2563eb", "#f8fafc", "#1e293b"),
+            "emerald": ("#059669", "#f0fdf4", "#065f46"),
+            "rose": ("#dc2626", "#fef2f2", "#991b1b"),
+            "amber": ("#d97706", "#fffbeb", "#92400e"),
         }
-        bdr, bg, fg = colors.get(self.tone, colors["indigo"])
-        det = f'<div style="margin-top:3px;font-size:12px;opacity:0.9;">{html.escape(self.detail)}</div>' if self.detail else ""
+        accent, bg, fg = accents.get(self.tone, accents["indigo"])
+        det = f'<div style="margin-top:2px;font-size:12px;color:#475569;">{html.escape(self.detail)}</div>' if self.detail else ""
         tb_html = (
-            f'<pre style="margin:6px 0 0;padding:6px 8px;font-size:11px;line-height:1.35;'
-            'background:rgba(0,0,0,0.04);border-radius:6px;overflow-x:auto;white-space:pre-wrap;">'
+            f'<pre style="margin:6px 0 0;padding:6px 8px;font-size:11.5px;line-height:1.4;'
+            'background:rgba(15,23,42,0.04);border-radius:4px;overflow-x:auto;white-space:pre-wrap;'
+            'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">'
             f"{html.escape(self.traceback_text.rstrip())}</pre>"
             if self.traceback_text
             else ""
         )
         return (
-            f'<div style="border:1px solid {bdr};background:{bg};color:{fg};'
-            'border-radius:8px;padding:8px 12px;font-family:system-ui,sans-serif;font-size:13px;">'
-            f"<strong>{html.escape(self.title)}</strong>{det}{tb_html}</div>"
+            f'<div style="border-left:3px solid {accent};background:{bg};color:{fg};'
+            'border-radius:4px;padding:7px 11px;font-family:inherit;font-size:13px;">'
+            f'<strong style="font-weight:600;">{html.escape(self.title)}</strong>{det}{tb_html}</div>'
         )
 
 

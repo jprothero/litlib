@@ -213,47 +213,65 @@ class SearchResults:
         return self.to_markdown()
 
     def _repr_html_(self) -> str:
-        scope_lbl = f" in <code>${html.escape(self.prefix)}.*</code>" if self.prefix else ""
+        scope_lbl = f' in <code style="font-size:12px;">${html.escape(self.prefix)}.*</code>' if self.prefix else ""
         if not self.hits:
             return (
-                '<div style="border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;'
-                'font-family:system-ui,sans-serif;font-size:13px;color:#475569;">'
+                '<div style="padding:4px 2px;font-family:inherit;font-size:13px;color:#64748b;">'
                 f'No notebooks matched <code>{html.escape(self.query)}</code>{scope_lbl}.</div>'
             )
         rows: list[str] = []
-        for h in self.hits:
-            open_link = ""
+        n_hits = len(self.hits)
+        for idx, h in enumerate(self.hits):
+            right_html = (
+                '<span style="color:#64748b;font-size:11.5px;'
+                'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">'
+                f"{html.escape(h.rel_path)}</span>"
+            )
             if self._link_fn is not None:
                 try:
                     href = self._link_fn(h.rel_path)
                     if href:
                         if href.lstrip().startswith("<"):
-                            open_link = f" {href}"
+                            # SolveIt's `dialog_link` already renders `<a ...>notebooks/qa/foo.ipynb</a>` — don't duplicate!
+                            right_html = (
+                                '<span style="font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">'
+                                f"{href}</span>"
+                            )
                         else:
-                            open_link = (
+                            right_html = (
+                                '<span style="color:#64748b;font-size:11.5px;'
+                                'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">'
+                                f"{html.escape(h.rel_path)}</span>"
                                 f' <a href="{html.escape(href)}" target="_blank" '
-                                'style="font-size:11.5px;color:#4f46e5;text-decoration:none;margin-left:6px;">Open ↗</a>'
+                                'style="font-size:11.5px;color:#2563eb;text-decoration:none;margin-left:6px;">Open ↗</a>'
                             )
                 except Exception:
                     pass
             lead_html = (
-                f'<div style="color:#475569;font-size:12px;margin-top:2px;">{html.escape(h.lead)}</div>'
+                '<div style="color:#64748b;font-size:12px;margin-top:3px;'
+                'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">'
+                f"{html.escape(h.lead)}</div>"
                 if h.lead
                 else ""
             )
+            border_css = "border-bottom:1px solid #e5e7eb;" if idx < n_hits - 1 else ""
+            call_sig = f"${h.call_name}{h.signature}"
             rows.append(
-                '<div style="padding:6px 0;border-bottom:1px solid #e2e8f0;">'
-                f'<div><strong style="color:#1e1b4b;">${html.escape(h.call_name)}</strong>'
-                f'<code style="color:#0f766e;font-size:12px;">{html.escape(h.signature)}</code>'
-                f' <span style="color:#94a3b8;font-size:11px;">{html.escape(h.rel_path)}</span>'
-                f"{open_link}</div>"
+                f'<div style="padding:6px 0;{border_css}">'
+                '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;">'
+                '<span title="Click to copy" style="cursor:pointer;'
+                'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;" '
+                f'onclick="navigator.clipboard&&navigator.clipboard.writeText({html.escape(json.dumps(call_sig))})">'
+                f'<strong style="color:#0f172a;font-weight:600;">${html.escape(h.call_name)}</strong>'
+                f'<span style="color:#475569;">{html.escape(h.signature)}</span></span>'
+                f"<span>{right_html}</span></div>"
                 f"{lead_html}</div>"
             )
         return (
-            '<div style="border:1px solid #c7d2fe;background:#f8fafc;border-radius:8px;'
-            'padding:10px 14px;font-family:system-ui,sans-serif;font-size:13px;">'
-            f'<div style="font-weight:600;color:#4338ca;margin-bottom:4px;">'
-            f'litlib search: <code>{html.escape(self.query)}</code>{scope_lbl} ({len(self.hits)})</div>'
+            '<div style="padding:2px 0;font-family:inherit;font-size:13px;">'
+            '<div style="font-size:11.5px;font-weight:500;color:#64748b;margin-bottom:4px;">'
+            f'litlib search: <code style="color:#0f172a;">{html.escape(self.query)}</code>{scope_lbl} '
+            f"({n_hits})</div>"
             f'{"".join(rows)}</div>'
         )
 
