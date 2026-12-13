@@ -17,6 +17,7 @@ from litlib.resolver import (
     call_name_from_path,
     extract_notebook_signature,
     iter_notebooks,
+    iter_prefix_notebooks,
     notebook_to_messages,
     read_notebook,
     resolve_notebook_path,
@@ -267,7 +268,7 @@ class NotebookIndex:
         payload = {"version": INDEX_SCHEMA_VERSION, "entries": {k: v.to_dict() for k, v in sorted(self.entries.items())}}
         self.index_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
-    def index_notebook(self, nb_path: Path, *, force: bool = False) -> IndexedEntry:
+    def _build_entry(self, nb_path: Path) -> IndexedEntry:
         nb_path = nb_path.resolve()
         call_name = call_name_from_path(nb_path, self.root_dir, self.notebooks_dir)
         try:
@@ -276,10 +277,6 @@ class NotebookIndex:
             rel_path = nb_path.as_posix()
         raw_bytes = nb_path.read_bytes()
         chash = hashlib.sha256(raw_bytes).hexdigest()[:16]
-        existing = self.entries.get(call_name)
-        if not force and existing is not None and existing.content_hash == chash:
-            return existing
-
         nb = read_notebook(nb_path)
         parsed_in, ret_type = extract_notebook_signature(nb)
         sig = parsed_in.signature_str() if parsed_in else "()"
@@ -303,7 +300,7 @@ class NotebookIndex:
                 # Keep user prompt intent searchable too (without using prompts as the human description lead)
                 notes.append(src)
 
-        entry = IndexedEntry(
+        return IndexedEntry(
             call_name=call_name,
             rel_path=rel_path,
             signature=sig,
@@ -314,6 +311,16 @@ class NotebookIndex:
             code_tokens=_subtokenize("\n".join(codes)),
             updated_at=time.time(),
         )
+
+    def index_notebook(self, nb_path: Path, *, force: bool = False) -> IndexedEntry:
+        nb_path = nb_path.resolve()
+        call_name = call_name_from_path(nb_path, self.root_dir, self.notebooks_dir)
+        raw_bytes = nb_path.read_bytes()
+        chash = hashlib.sha256(raw_bytes).hexdigest()[:16]
+        existing = self.entries.get(call_name)
+        if not force and existing is not None and existing.content_hash == chash:
+            return existing
+        entry = self._build_entry(nb_path)
         self.entries[call_name] = entry
         self._save_disk()
         return entry
@@ -346,11 +353,21 @@ class NotebookIndex:
         if refresh:
             self.refresh()
         clean_prefix = prefix.strip().lstrip("$!").strip(".")
-        docs = [
-            e
-            for e in self.entries.values()
-            if not clean_prefix or e.call_name == clean_prefix or e.call_name.startswith(clean_prefix + ".")
-        ]
+        if clean_prefix and any(seg.startswith("_") for seg in clean_prefix.split(".")):
+            # Opt-in search inside an explicitly named `_`-prefixed namespace (e.g. `$_litlib."..."`, `$_archive."..."`)
+            # without polluting the public index cache.
+            docs = []
+            for p in iter_prefix_notebooks(self.root_dir, clean_prefix, self.notebooks_dir):
+                try:
+                    docs.append(self._build_entry(p))
+                except Exception:
+                    continue
+        else:
+            docs = [
+                e
+                for e in self.entries.values()
+                if not clean_prefix or e.call_name == clean_prefix or e.call_name.startswith(clean_prefix + ".")
+            ]
         q_tokens = _subtokenize(query)
         if not docs:
             return SearchResults(query, [], prefix=clean_prefix, link_fn=link_fn)

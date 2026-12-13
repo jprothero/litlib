@@ -236,6 +236,39 @@ def iter_notebooks(root_dir: Path, notebooks_dir: str = "notebooks") -> list[Pat
     return sorted(found)
 
 
+def iter_prefix_notebooks(root_dir: Path, prefix: str, notebooks_dir: str = "notebooks") -> list[Path]:
+    """Walk an explicitly addressed subtree `<notebooks_dir>/<prefix>/` (allowing `_`-prefixed ancestor folders).
+
+    Files and nested folders starting with `.` or `_` *inside* the target prefix remain private (e.g. `_dev.ipynb`).
+    """
+    nb_root = notebooks_root(root_dir, notebooks_dir)
+    parts = [p for p in prefix.strip().strip(".").split(".") if p]
+    if not parts:
+        return iter_notebooks(root_dir, notebooks_dir)
+    target = nb_root.joinpath(*parts)
+    if target.is_file():
+        return [target]
+    nb_file = target.with_suffix(".ipynb")
+    if nb_file.is_file() and not target.is_dir():
+        return [nb_file]
+    if not target.is_dir():
+        return []
+    found: list[Path] = []
+    seen_dirs: set[Path] = set()
+    for dirpath, dirnames, filenames in os.walk(target, followlinks=True):
+        real_dir = Path(dirpath).resolve()
+        if real_dir in seen_dirs:
+            dirnames[:] = []
+            continue
+        seen_dirs.add(real_dir)
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not d.startswith((".", "_")))
+        base = Path(dirpath)
+        for fname in sorted(filenames):
+            if fname.endswith(".ipynb") and fname != "CRAFT.ipynb" and not fname.startswith((".", "_")):
+                found.append(base / fname)
+    return sorted(found)
+
+
 def _cell_is_prompt(cell: NotebookNode) -> bool:
     meta = cell.get("metadata") or {}
     si = meta.get("solveit") or {}

@@ -95,7 +95,7 @@ def _build_managed_craft_cells(
 
     guide_text = (
         "### litlib (composable sub-notebooks)\n"
-        f"- **Layout & resolution:** Sub-notebooks live under `{cfg.notebooks_dir}/` (path == dotted `$` name, e.g. `{cfg.notebooks_dir}/stats/zscore.ipynb` ↔ `$stats.zscore`). `$foo(...)` and `$pkg.foo(...)` **always** resolve from `{cfg.notebooks_dir}/` root; use explicit relative `$.foo(...)`, `$.sub.foo(...)`, `$..foo(...)`, or `$!.[sub.]foo(...)` for paths relative to the current folder (`$.\"query\"` searches the current folder). `_`-prefixed paths (`_archive/`, `_dev.ipynb`, `_index.ipynb`) are private and excluded from search.\n"
+        f"- **Layout & resolution:** Sub-notebooks live under `{cfg.notebooks_dir}/` (path == dotted `$` name, e.g. `{cfg.notebooks_dir}/stats/zscore.ipynb` ↔ `$stats.zscore`). `$foo(...)` and `$pkg.foo(...)` **always** resolve from `{cfg.notebooks_dir}/` root; use explicit relative `$.foo(...)`, `$.sub.foo(...)`, `$..foo(...)`, or `$!.[sub.]foo(...)` for paths relative to the current folder (`$.\"query\"` searches the current folder). `_`-prefixed paths (`_archive/`, `_dev.ipynb`, `_index.ipynb`) stay hidden from bare `$\"...\"` search, but explicit `$_prefix.\"query\"` searches inside that `_` folder.\n"
         "- **Inline `$` cycle:**\n"
         "  - `res = $name(args...)` runs the compiled callable; if missing or its body errors, it unfolds inline in a strictly isolated scope (no leaked parent globals). Call-boundary argument/type errors raise `TypeError` without unfolding.\n"
         "  - `$!name(args...)` unfolds an existing helper inline with its literate history to edit code or update its signature.\n"

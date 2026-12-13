@@ -25,10 +25,10 @@ from litlib.resolver import (
     call_name_from_path,
     compile_notebook,
     extract_notebook_signature,
+    iter_prefix_notebooks,
     load_compiled_entry,
     messages_to_notebook,
     notebook_to_messages,
-    notebooks_root,
     read_notebook,
     resolve_notebook_path,
     resolve_relative_prefix,
@@ -36,7 +36,6 @@ from litlib.resolver import (
 )
 from litlib.transform import (
     ParsedInputs,
-    format_call_snippet,
     ipython_input_transformer,
     parse_inputs_cell,
     parse_inputs_spec,
@@ -283,108 +282,6 @@ class DialogHelperBridge:
         if not hasattr(self._dh, "browser"):
             return
         await self._acall("browser", self._KEY_TRACKER_JS, wait=False)
-
-    async def show_standalone_signature_pill(
-        self,
-        signature_label: str,
-        *,
-        dialog_path: str = "",
-        only_if_missing: bool = False,
-    ) -> None:
-        """Show a subtle signature badge in SolveIt's top bar when a sub-notebook is opened standalone."""
-        if not hasattr(self._dh, "browser") or not signature_label:
-            return
-        title_hint = str(Path(dialog_path).with_suffix("").as_posix()) if dialog_path else ""
-        copy_text = signature_label
-        if signature_label.startswith("$") and "(" in signature_label:
-            pidx = signature_label.index("(")
-            copy_text = format_call_snippet(signature_label[1:pidx], signature_label[pidx:])
-        guard_js = 'if (document.getElementById("litlib-sig-pill")) return;\n' if only_if_missing else ""
-        js = (
-            "(() => {\n"
-            + self._KEY_TRACKER_JS
-            + guard_js
-            + r"""
-        const text = %s;
-        const copyText = %s;
-        const titleHint = %s;
-        function findTitleEl() {
-            if (!titleHint) return null;
-            const candidates = document.querySelectorAll("header *, nav *, a, span, div, h1, h2, h3, h4");
-            for (const el of candidates) {
-                if (el.children.length > 0) continue;
-                const t = (el.textContent || "").trim();
-                if (t === titleHint || t === titleHint + ".ipynb" || t.endsWith("/" + titleHint)) {
-                    const r = el.getBoundingClientRect();
-                    if (r.width > 0 && r.height > 0 && r.top >= 0 && r.top < 72) return el;
-                }
-            }
-            return null;
-        }
-        function isDarkUi() {
-            const bg = getComputedStyle(document.body).backgroundColor || "";
-            const m = bg.match(/\d+/g);
-            if (m && m.length >= 3) {
-                const lum = 0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2];
-                return lum < 128;
-            }
-            return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-        }
-        function mountPill() {
-            if (!document.body) { requestAnimationFrame(mountPill); return; }
-            const dark = isDarkUi();
-            const titleEl = findTitleEl();
-            let pill = document.getElementById("litlib-sig-pill");
-            if (!pill) {
-                pill = document.createElement("span");
-                pill.id = "litlib-sig-pill";
-            }
-            const themeCss = dark
-                ? "background:#1e293b;color:#e2e8f0;border:1px solid #334155;"
-                : "background:#f8fafc;color:#334155;border:1px solid #d1d5db;";
-            if (titleEl && titleEl.parentElement) {
-                if (pill.previousElementSibling !== titleEl) {
-                    titleEl.insertAdjacentElement("afterend", pill);
-                }
-                pill.style.cssText = [
-                    "display:inline-flex", "align-items:center", "position:relative", "top:2px",
-                    "margin-left:10px", "vertical-align:middle", "flex-shrink:0",
-                    "max-width:34vw", "height:26px", "padding:0 9px", "border-radius:6px",
-                    themeCss, "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
-                    "font-size:12px", "line-height:1", "pointer-events:auto", "cursor:pointer",
-                ].join(";");
-            } else {
-                if (!pill.parentElement) document.body.appendChild(pill);
-                pill.style.cssText = [
-                    "position:fixed", "top:12px", "left:50%%", "transform:translateX(-50%%)", "z-index:2147483647",
-                    "display:inline-flex", "align-items:center",
-                    "max-width:36vw", "height:26px", "padding:0 9px", "border-radius:6px",
-                    themeCss, "box-shadow:0 1px 2px rgba(0,0,0,0.06)",
-                    "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
-                    "font-size:12px", "line-height:1", "pointer-events:auto", "cursor:pointer",
-                ].join(";");
-            }
-            pill.title = "Click to copy " + copyText;
-            pill.textContent = "";
-            const span = document.createElement("span");
-            span.textContent = text;
-            span.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-            pill.onclick = () => {
-                if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(copyText).then(() => {
-                        span.textContent = "Copied " + copyText;
-                        setTimeout(() => { span.textContent = text; }, 1100);
-                    }).catch(() => {});
-                }
-            };
-            pill.append(span);
-        }
-        mountPill();
-        })();
-        """
-            % (json.dumps(signature_label), json.dumps(copy_text), json.dumps(title_hint))
-        )
-        await self._acall("browser", js, wait=False)
 
     async def focus_cell(
         self,
@@ -697,7 +594,6 @@ class LitlibRuntime:
         self._pause_exc_registered: bool = False
         self._completer_matcher: Any = None
         self._post_task: Any = None
-        self._standalone_sig_label: str | None = None
         # One-shot return memo for auto-replayed caller cells (`(caller_msgid, call_name) -> return_value`)
         # so replaying `%return $!step2()` or `a = $!step1()\nb = $step2(a)` returns the just-emitted value without looping.
         self._replay_return_values: dict[tuple[str, str], Any] = {}
@@ -747,7 +643,14 @@ class LitlibRuntime:
         seen: dict[str, str] = {}
         if prefix_ns:
             dot_prefix = prefix_ns + "."
-            for cname in self.index.entries:
+            if any(seg.startswith("_") for seg in prefix_ns.split(".")):
+                candidate_names = [
+                    call_name_from_path(p, self.root_dir, self.config.notebooks_dir)
+                    for p in iter_prefix_notebooks(self.root_dir, prefix_ns, self.config.notebooks_dir)
+                ]
+            else:
+                candidate_names = list(self.index.entries)
+            for cname in candidate_names:
                 if not cname.startswith(dot_prefix):
                     continue
                 rest = cname[len(dot_prefix) :]
@@ -862,14 +765,6 @@ class LitlibRuntime:
             self._post_run_registered = True
 
     def _on_post_run_cell(self, _result: Any = None) -> None:
-        sig_lbl = getattr(self, "_standalone_sig_label", None)
-        if sig_lbl and self.dh.available and not self._pending_post_run:
-            dlg_path = self._current_dialog_path() or ""
-            self._pending_post_run.append(
-                lambda s=sig_lbl, d=dlg_path: self.dh.show_standalone_signature_pill(
-                    s, dialog_path=d, only_if_missing=True
-                )
-            )
         if not self._pending_post_run:
             return
         try:
@@ -899,34 +794,6 @@ class LitlibRuntime:
         if self._frame_stack:
             return str(self._frame_stack[-1].nb_path)
         return self._current_dialog_path()
-
-    def standalone_signature_label(self) -> str | None:
-        """If the current SolveIt dialog is a sub-notebook inside `<notebooks_dir>/`, return `$name(sig) -> T`."""
-        dlg = self._current_dialog_path()
-        if not dlg:
-            return None
-        nb_path = Path(dlg)
-        if not nb_path.is_absolute():
-            nb_path = (self.root_dir / nb_path).resolve()
-        else:
-            nb_path = nb_path.resolve()
-        if not nb_path.is_file() or nb_path.suffix != ".ipynb" or nb_path.name == "CRAFT.ipynb":
-            return None
-        nb_root = notebooks_root(self.root_dir, self.config.notebooks_dir)
-        try:
-            nb_path.relative_to(nb_root)
-        except ValueError:
-            return None
-        try:
-            nb = read_notebook(nb_path)
-            parsed_in, ret_type = extract_notebook_signature(nb)
-        except Exception:
-            return None
-        cname = call_name_from_path(nb_path, self.root_dir, self.config.notebooks_dir)
-        sig = parsed_in.signature_str() if parsed_in else "()"
-        if ret_type:
-            sig = f"{sig} -> {ret_type}"
-        return f"${cname}{sig}"
 
     def _checkpoint_file(self) -> Path:
         slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", self._current_dialog_path() or "default")
@@ -2069,6 +1936,21 @@ class LitlibRuntime:
         if eff_return_type:
             self._validate_return_type(frame.call_name, value, eff_return_type, live_ns, strict=True)
 
+        # If any input parameter carries a type annotation, always persist `# inputs: ...` on first save
+        # (matching how `-> ReturnType` is always persisted on `%return`) so saved notebooks are self-describing!
+        if (
+            to_save
+            and explicit_pi is None
+            and not frame.had_inputs_cell
+            and eff_inputs_spec
+            and any(bool(p.annotation) for p in eff_inputs.params)
+        ):
+            to_save = [dict(m) for m in to_save]
+            insert_at = 0
+            while insert_at < len(to_save) and to_save[insert_at].get("msg_type") == "note":
+                insert_at += 1
+            to_save.insert(insert_at, {"msg_type": "code", "content": f"# inputs: {eff_inputs_spec}".rstrip()})
+
         # 1. Save full literate dialog to `notebooks/<call_name>.ipynb` (with inputs signature in metadata) & compile
         if to_save:
             nb = messages_to_notebook(to_save, inputs_spec=eff_inputs_spec)
@@ -2314,6 +2196,15 @@ class LitlibRuntime:
 
         clean_inputs = inputs.strip()
         parsed_in = parse_inputs_spec(clean_inputs, style="meta")
+        has_explicit_inputs = any(
+            m.get("msg_type", "code") == "code" and parse_inputs_cell(str(m.get("content") or "")) is not None
+            for m in nb_msgs
+        )
+        if not has_explicit_inputs and clean_inputs and any(bool(p.annotation) for p in parsed_in.params):
+            insert_at = 0
+            while insert_at < len(nb_msgs) and nb_msgs[insert_at].get("msg_type") == "note":
+                insert_at += 1
+            nb_msgs.insert(insert_at, {"msg_type": "code", "content": f"# inputs: {clean_inputs}".rstrip()})
 
         # Validate & compile BEFORE mutating the dialog (rolling back `nb_path` on any SyntaxError)
         prev_bytes = nb_path.read_bytes() if nb_path.is_file() else None

@@ -167,15 +167,9 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
     except Exception:
         pass
 
-    # Install Enter-modifier tracker (combined with standalone signature pill if opened directly inside `notebooks/`)
+    # Install Enter-modifier tracker (so Shift+Enter vs Ctrl+Enter focus flow works from the first `$` call)
     if rt.dh.available:
-        sig_label = rt.standalone_signature_label()
-        rt._standalone_sig_label = sig_label
-        if sig_label:
-            dlg_path = rt._current_dialog_path() or ""
-            rt._pending_post_run.append(lambda s=sig_label, d=dlg_path: rt.dh.show_standalone_signature_pill(s, dialog_path=d))
-        else:
-            rt._pending_post_run.append(rt.dh.install_key_tracker)
+        rt._pending_post_run.append(rt.dh.install_key_tracker)
 
     return rt
 

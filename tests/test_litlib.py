@@ -419,20 +419,30 @@ def test_bm25_subtoken_maxsim_search_and_prefix_filtering(tmp_path: Path) -> Non
     # Unrelated query still returns 0 hits (no noise!)
     assert len(idx.search("completely unrelated query", prefix="qa")) == 0
 
-    # Standalone sub-notebook signature label resolves from metadata when opened directly
+    # `_`-prefixed folders stay hidden from bare `$"..."`, but explicit `$_prefix."..."` & `$_prefix.` Tab completion opt in!
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Move or rename sub-notebooks safely."},
+                {"msg_type": "code", "content": "%return None"},
+            ],
+            inputs_spec="src, dst",
+        ),
+        tmp_path / "notebooks" / "_litlib" / "mv.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return None"}]),
+        tmp_path / "notebooks" / "_litlib" / "_dev.ipynb",
+    )
+    idx.refresh(force=True)
+    assert not any(h.call_name.startswith("_litlib") for h in idx.search("move"))
+    priv_hits = idx.search("move", prefix="_litlib")
+    assert [h.call_name for h in priv_hits] == ["_litlib.mv"]
+    # `_dev.ipynb` inside `_litlib/` stays private even under explicit `$_litlib.` search/completion!
+    assert [h.call_name for h in idx.search("", prefix="_litlib")] == ["_litlib.mv"]
     rt = LitlibRuntime(root_dir=tmp_path)
-    import os
-    old_kpath = os.environ.get("JUPYGATE_KERNEL_PATH")
-    try:
-        os.environ["JUPYGATE_KERNEL_PATH"] = "notebooks/qa/clean_pos.ipynb"
-        assert rt.standalone_signature_label() == "$qa.clean_pos(raw)"
-        os.environ["JUPYGATE_KERNEL_PATH"] = "qa_run.ipynb"
-        assert rt.standalone_signature_label() is None
-    finally:
-        if old_kpath is None:
-            os.environ.pop("JUPYGATE_KERNEL_PATH", None)
-        else:
-            os.environ["JUPYGATE_KERNEL_PATH"] = old_kpath
+    assert not any(seg.startswith("_") for seg, _ in rt.complete_dollar("$")[1])
+    assert rt.complete_dollar("$_litlib.") == ("", [("mv", "function")])
 
 
 # ---------------------------------------------------------------------------
@@ -1610,8 +1620,9 @@ def test_litlib_extract_atomic_refactor_and_rollback(tmp_path: Path) -> None:
     # Saved `.ipynb` is git-clean, searchable, and immediately callable with selective export & return type!
     nb = read_notebook(tmp_path / "notebooks" / "stats" / "clean_pos.ipynb")
     assert nb.metadata["litlib"]["inputs"] == "raw: list[int]"
-    assert [c.id for c in nb.cells] == ["c000", "c001", "c002", "c003"]
-    assert nb.cells[1].outputs == []
+    assert [c.id for c in nb.cells] == ["c000", "c001", "c002", "c003", "c004"]
+    assert nb.cells[1].source == "# inputs: raw: list[int]"
+    assert nb.cells[2].outputs == []
     assert ip.run_cell("$stats.clean_pos([5, -1, 8])") == [5, 8]
     assert "stats.clean_pos" in ip.user_ns["litlib_search"]("non-positive integers", prefix="stats")
 
@@ -1819,6 +1830,8 @@ def test_inline_call_site_type_annotations(tmp_path: Path) -> None:
     assert ip.run_cell("%return [x * float(factor) for x in xs]") == [2.0, 4.0, 6.0]
     saved_scale = read_notebook(tmp_path / "notebooks" / "scale.ipynb")
     assert any("-> list[float]" in c.source for c in saved_scale.cells)
+    # Typed inputs always persist `# inputs: ...` on first save (symmetric with `-> ReturnType`)!
+    assert any(c.source.strip() == "# inputs: xs: list[float], factor: float = 2.0" for c in saved_scale.cells)
 
     # 4. Calling existing `$scale(...)`:
     #    - Plain call without annotations works & enforces types
