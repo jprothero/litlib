@@ -95,12 +95,14 @@ Builds directly on `litlib export`:
 
 ### Milestone 4 — `litlib docs <namespace> --out <dir>`
 Generate clean `nbdev`-style static docs directly from `notebooks/<namespace>/`:
+- Use `notebooks/<namespace>/_index.ipynb` (if present) as the natural docs landing page (`index.html` / `index.md`) — zero `00_`/`01_` numbering needed!
 - Pull Markdown notes, signatures + type annotations (`extract_notebook_signature`), exported code/docstrings, and cross-notebook `$` call links.
 - Emit clean static Markdown (MkDocs / Quarto / GitHub Pages ready) or zero-dependency static HTML.
 
 ---
 
 ## Tips for Driving Development Inside SolveIt
+- **Start in `notebooks/litlib/_index.ipynb`:** This `_`-prefixed orchestrator notebook acts as your living project map and executable workbench right inside `notebooks/litlib/`. Bare calls like `$export(...)`, `$config(...)`, or `$transform(...)` resolve directly into `notebooks/litlib/*.ipynb`, while the leading `_` keeps `_index.ipynb` excluded from `$` search and `.py` code export (and doubles as the future `litlib docs` homepage).
 - **Use an editable install (`pip install -e .`)** so `%autoreload 2` picks up `src/litlib/*.py` edits immediately.
-- **Keep exploratory dialogs out of `notebooks/`** (put dev/scratch dialogs in the repo root or under `notebooks/_scratch/` so `_`-prefixed folders never pollute `$` search or `litlib export`).
+- **Keep throwaway scratch dialogs `_`-prefixed** (e.g. `notebooks/_scratch/`) so they never pollute `$` search or `litlib export`.
 - **Lean on `&litlib_extract`** as you prototype `export` / `docs` helpers inside SolveIt dialogs — dogfood the exact workflow you're building!
