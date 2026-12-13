@@ -650,6 +650,7 @@ class ActiveFrame:
     explicit_edit: bool = False
     raw_call_name: str = ""
     had_inputs_cell: bool = False
+    return_type: str | None = None
 
     def to_checkpoint(self) -> dict[str, Any]:
         return {
@@ -667,6 +668,7 @@ class ActiveFrame:
             "explicit_edit": self.explicit_edit,
             "raw_call_name": self.raw_call_name,
             "had_inputs_cell": self.had_inputs_cell,
+            "return_type": self.return_type,
         }
 
 
@@ -1830,9 +1832,8 @@ class LitlibRuntime:
                     skipped=1,
                     meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": call_name},
                 )
-                ret_scaffold = f"%return  -> {call_return_type}" if call_return_type else "%return "
                 ret_mid = await self.dh.add_msg(
-                    ret_scaffold,
+                    "%return ",
                     msg_type="code",
                     msgid=after_anchor,
                     position="after",
@@ -1865,6 +1866,7 @@ class LitlibRuntime:
             explicit_edit=explicit_edit,
             raw_call_name=raw_call_name or call_name,
             had_inputs_cell=had_inputs_cell,
+            return_type=call_return_type,
         )
         self._frame_stack.append(frame)
         self._save_checkpoint()
@@ -2017,6 +2019,16 @@ class LitlibRuntime:
                 if pr is not None:
                     eff_return_type = pr.return_type
                     break
+        if eff_return_type is None and frame.return_type:
+            eff_return_type = frame.return_type
+            if to_save:
+                to_save = [dict(m) for m in to_save]
+                for idx in range(len(to_save) - 1, -1, -1):
+                    if to_save[idx].get("msg_type", "code") == "code":
+                        updated_ret = self._rewrite_return_cell_type(str(to_save[idx].get("content") or ""), eff_return_type)
+                        if updated_ret != to_save[idx].get("content"):
+                            to_save[idx]["content"] = updated_ret
+                            break
         if eff_return_type:
             self._validate_return_type(frame.call_name, value, eff_return_type, live_ns, strict=True)
 

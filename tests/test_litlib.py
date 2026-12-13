@@ -1798,7 +1798,8 @@ def test_inline_call_site_type_annotations(tmp_path: Path) -> None:
         ip.run_cell("$bad_val(xs: int)")
     assert len(rt._frame_stack) == 0
 
-    # 3. Create new helper with inline input + `-> ReturnType` -> pre-fills `%return  -> list[float]` & header!
+    # 3. Create new helper with inline input + `-> ReturnType`: header shows `-> list[float]`,
+    #    scaffold stays clean `%return `, and `%return <expr>` automatically inherits & persists `-> list[float]`!
     m_new = dh.add_msg("scaled = $scale(xs: list[float], factor: float = 2.0) -> list[float]", msg_type="code")
     dh.current_id = m_new
     ip.run_cell("scaled = $scale(xs: list[float], factor: float = 2.0) -> list[float]")
@@ -1807,10 +1808,12 @@ def test_inline_call_site_type_annotations(tmp_path: Path) -> None:
     hdr_new = next(m for m in dh.msgs if (m.get("meta") or {}).get("litlib_role") == "header")
     assert "-> list[float]" in hdr_new["content"]
     ret_m = next(m for m in dh.msgs if m["content"].strip().startswith("%return"))
-    assert ret_m["content"] == "%return  -> list[float]"
-    dh.update_msg(ret_m["id"], content="%return [x * float(factor) for x in xs] -> list[float]")
+    assert ret_m["content"] == "%return "
+    dh.update_msg(ret_m["id"], content="%return [x * float(factor) for x in xs]")
     dh.current_id = ret_m["id"]
-    assert ip.run_cell("%return [x * float(factor) for x in xs] -> list[float]") == [2.0, 4.0, 6.0]
+    assert ip.run_cell("%return [x * float(factor) for x in xs]") == [2.0, 4.0, 6.0]
+    saved_scale = read_notebook(tmp_path / "notebooks" / "scale.ipynb")
+    assert any("-> list[float]" in c.source for c in saved_scale.cells)
 
     # 4. Calling existing `$scale(...)`:
     #    - Plain call without annotations works & enforces types
