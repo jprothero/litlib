@@ -314,8 +314,8 @@ class DialogHelperBridge:
                 pill.id = "litlib-sig-pill";
             }
             const themeCss = dark
-                ? "background:rgba(30,27,75,0.92);color:#eef2ff;border:1px solid rgba(165,180,252,0.45);"
-                : "background:#eef2ff;color:#312e81;border:1px solid #c7d2fe;";
+                ? "background:#1e293b;color:#e2e8f0;border:1px solid #334155;"
+                : "background:#f8fafc;color:#334155;border:1px solid #d1d5db;";
             if (titleEl && titleEl.parentElement) {
                 if (pill.previousElementSibling !== titleEl) {
                     titleEl.insertAdjacentElement("afterend", pill);
@@ -323,30 +323,39 @@ class DialogHelperBridge:
                 pill.style.cssText = [
                     "display:inline-flex", "align-items:center", "gap:6px",
                     "margin-left:10px", "vertical-align:middle", "flex-shrink:0",
-                    "max-width:34vw", "padding:2px 9px", "border-radius:999px",
+                    "max-width:34vw", "height:26px", "padding:0 8px", "border-radius:6px",
                     themeCss, "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
-                    "font-size:12px", "line-height:1.3", "pointer-events:auto",
+                    "font-size:12px", "line-height:1", "pointer-events:auto", "cursor:pointer",
                 ].join(";");
             } else {
                 if (!pill.parentElement) document.body.appendChild(pill);
                 pill.style.cssText = [
                     "position:fixed", "top:10px", "left:50%%", "transform:translateX(-50%%)", "z-index:2147483647",
                     "display:inline-flex", "align-items:center", "gap:6px",
-                    "max-width:36vw", "padding:3px 10px", "border-radius:999px",
-                    themeCss, "box-shadow:0 1px 4px rgba(0,0,0,0.08)",
+                    "max-width:36vw", "height:26px", "padding:0 8px", "border-radius:6px",
+                    themeCss, "box-shadow:0 1px 2px rgba(0,0,0,0.06)",
                     "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
-                    "font-size:12px", "line-height:1.3", "pointer-events:auto",
+                    "font-size:12px", "line-height:1", "pointer-events:auto", "cursor:pointer",
                 ].join(";");
             }
+            pill.title = "Click to copy call signature";
             pill.textContent = "";
             const span = document.createElement("span");
             span.textContent = text;
             span.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+            pill.onclick = () => {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(text).then(() => {
+                        span.textContent = "Copied " + text;
+                        setTimeout(() => { span.textContent = text; }, 1100);
+                    }).catch(() => {});
+                }
+            };
             const close = document.createElement("button");
             close.textContent = "\u00d7";
             close.title = "Dismiss";
-            close.style.cssText = `background:none;border:none;color:${dark ? "#c7d2fe" : "#6366f1"};cursor:pointer;font-size:14px;padding:0 1px;line-height:1;`;
-            close.onclick = () => pill.remove();
+            close.style.cssText = `background:none;border:none;color:${dark ? "#94a3b8" : "#9ca3af"};cursor:pointer;font-size:14px;padding:0 0 1px 2px;line-height:1;`;
+            close.onclick = (e) => { e.stopPropagation(); pill.remove(); };
             pill.append(span, close);
         }
         mountPill();
