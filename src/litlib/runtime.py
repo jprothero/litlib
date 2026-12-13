@@ -282,7 +282,7 @@ class DialogHelperBridge:
             + r"""
         const text = %s;
         const titleHint = %s;
-        function findTitleRect() {
+        function findTitleEl() {
             if (!titleHint) return null;
             const candidates = document.querySelectorAll("header *, nav *, a, span, div, h1, h2, h3, h4");
             for (const el of candidates) {
@@ -290,7 +290,7 @@ class DialogHelperBridge:
                 const t = (el.textContent || "").trim();
                 if (t === titleHint || t === titleHint + ".ipynb" || t.endsWith("/" + titleHint)) {
                     const r = el.getBoundingClientRect();
-                    if (r.width > 0 && r.height > 0 && r.top >= 0 && r.top < 72) return r;
+                    if (r.width > 0 && r.height > 0 && r.top >= 0 && r.top < 72) return el;
                 }
             }
             return null;
@@ -307,27 +307,37 @@ class DialogHelperBridge:
         function mountPill() {
             if (!document.body) { requestAnimationFrame(mountPill); return; }
             const dark = isDarkUi();
-            const r = findTitleRect();
+            const titleEl = findTitleEl();
             let pill = document.getElementById("litlib-sig-pill");
             if (!pill) {
-                pill = document.createElement("div");
+                pill = document.createElement("span");
                 pill.id = "litlib-sig-pill";
-                document.body.appendChild(pill);
             }
-            const posCss = r
-                ? `top:${Math.max(6, Math.round(r.top + (r.height - 26) / 2))}px;left:${Math.round(r.right + 14)}px;`
-                : "top:10px;left:50%%;transform:translateX(-50%%);";
             const themeCss = dark
                 ? "background:rgba(30,27,75,0.92);color:#eef2ff;border:1px solid rgba(165,180,252,0.45);"
                 : "background:#eef2ff;color:#312e81;border:1px solid #c7d2fe;";
-            pill.style.cssText = [
-                "position:fixed", posCss, "z-index:2147483647",
-                "display:inline-flex", "align-items:center", "gap:6px",
-                "max-width:36vw", "padding:3px 10px", "border-radius:999px",
-                themeCss, "box-shadow:0 1px 4px rgba(0,0,0,0.08)",
-                "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
-                "font-size:12px", "line-height:1.3", "pointer-events:auto",
-            ].join(";");
+            if (titleEl && titleEl.parentElement) {
+                if (pill.previousElementSibling !== titleEl) {
+                    titleEl.insertAdjacentElement("afterend", pill);
+                }
+                pill.style.cssText = [
+                    "display:inline-flex", "align-items:center", "gap:6px",
+                    "margin-left:10px", "vertical-align:middle", "flex-shrink:0",
+                    "max-width:34vw", "padding:2px 9px", "border-radius:999px",
+                    themeCss, "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
+                    "font-size:12px", "line-height:1.3", "pointer-events:auto",
+                ].join(";");
+            } else {
+                if (!pill.parentElement) document.body.appendChild(pill);
+                pill.style.cssText = [
+                    "position:fixed", "top:10px", "left:50%%", "transform:translateX(-50%%)", "z-index:2147483647",
+                    "display:inline-flex", "align-items:center", "gap:6px",
+                    "max-width:36vw", "padding:3px 10px", "border-radius:999px",
+                    themeCss, "box-shadow:0 1px 4px rgba(0,0,0,0.08)",
+                    "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
+                    "font-size:12px", "line-height:1.3", "pointer-events:auto",
+                ].join(";");
+            }
             pill.textContent = "";
             const span = document.createElement("span");
             span.textContent = text;
