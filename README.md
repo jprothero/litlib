@@ -14,6 +14,10 @@ Call any notebook under `notebooks/` like a Python function (`$stats.zscore(xs)`
 
 No browser extensions, no custom server, and zero lock-in — every helper is just a standard `.ipynb` on disk built on top of SolveIt's own `dialoghelper`, `CRAFT.ipynb`, Export flags, `%autoreload 2`, and `pycachy`.
 
+<p align="center">
+  <img alt="litlib inline creation, auto-unfold debugging, and namespace search in SolveIt" src="./assets/demo.gif" width="880" />
+</p>
+
 ---
 
 ## The 30-Second Loop
