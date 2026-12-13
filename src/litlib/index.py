@@ -21,6 +21,7 @@ from litlib.resolver import (
     read_notebook,
     resolve_notebook_path,
 )
+from litlib.transform import format_call_snippet
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
@@ -140,26 +141,6 @@ class IndexedEntry:
         )
 
 
-def _peak_name_sim(query_tokens: list[str], name_tokens: list[str]) -> float:
-    """Strongest single-token similarity against `>= 3`-char name tokens (catches e.g. `positive` <-> `pos`)."""
-    cand = [dt for dt in dict.fromkeys(name_tokens) if len(dt) >= 3]
-    if not query_tokens or not cand:
-        return 0.0
-    d_grams = [(dt, _char_trigrams(dt)) for dt in cand]
-    peak = 0.0
-    for qt in query_tokens:
-        if len(qt) < 3:
-            continue
-        qg = _char_trigrams(qt)
-        for dt, dg in d_grams:
-            sc = _token_sim(qt, qg, dt, dg)
-            if sc > peak:
-                peak = sc
-                if peak >= 1.0:
-                    return 1.0
-    return peak
-
-
 @dataclass(frozen=True)
 class SearchHit:
     call_name: str
@@ -229,12 +210,12 @@ class SearchResults:
                 else ""
             )
             border_css = "border-bottom:1px solid #e5e7eb;" if idx < n_hits - 1 else ""
-            call_sig = f"${h.call_name}{h.signature}"
+            copy_call = format_call_snippet(h.call_name, h.signature)
             rows.append(
                 f'<div style="padding:5px 0;{border_css}">'
-                '<span title="Click to copy" style="cursor:pointer;'
+                f'<span title="Click to copy {html.escape(copy_call)}" style="cursor:pointer;'
                 'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;" '
-                f'onclick="navigator.clipboard&&navigator.clipboard.writeText({html.escape(json.dumps(call_sig))})">'
+                f'onclick="navigator.clipboard&&navigator.clipboard.writeText({html.escape(json.dumps(copy_call))})">'
                 f'<strong style="color:#0f172a;font-weight:600;">${html.escape(h.call_name)}</strong>'
                 f'<span style="color:#475569;">{html.escape(h.signature)}</span></span>'
                 f"{lead_html}</div>"

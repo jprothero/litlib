@@ -199,6 +199,22 @@ def parse_inputs_cell(source: str) -> ParsedInputs | None:
     return None
 
 
+def format_call_snippet(call_name: str, signature: str) -> str:
+    """Format a runnable `$name(args...)` call snippet by stripping `: Type` and `-> ReturnType` annotations."""
+    clean_name = call_name.lstrip("$!").strip()
+    sig = signature.strip()
+    inner = ""
+    if sig.startswith("("):
+        end = _scan_balanced_parens(sig, 0)
+        if end != -1:
+            inner = sig[1:end].strip()
+    parsed = parse_inputs_spec(inner, style="meta")
+    parts: list[str] = []
+    for p in parsed.params:
+        parts.append(f"{p.name}={p.default_expr}" if p.default_expr is not None else p.name)
+    return f"${clean_name}({', '.join(parts)})"
+
+
 def _pop_trailing_return_flag(text: str) -> tuple[str, str | None]:
     """Strip a trailing `--collapse` / `--keep` / `--delete` flag (preceded by whitespace or at start)."""
     s = text.rstrip()

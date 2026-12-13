@@ -35,6 +35,7 @@ from litlib.resolver import (
 )
 from litlib.transform import (
     ParsedInputs,
+    format_call_snippet,
     ipython_input_transformer,
     parse_inputs_cell,
     parse_inputs_spec,
@@ -287,6 +288,10 @@ class DialogHelperBridge:
         if not hasattr(self._dh, "browser") or not signature_label:
             return
         title_hint = str(Path(dialog_path).with_suffix("").as_posix()) if dialog_path else ""
+        copy_text = signature_label
+        if signature_label.startswith("$") and "(" in signature_label:
+            pidx = signature_label.index("(")
+            copy_text = format_call_snippet(signature_label[1:pidx], signature_label[pidx:])
         guard_js = 'if (document.getElementById("litlib-sig-pill")) return;\n' if only_if_missing else ""
         js = (
             "(() => {\n"
@@ -294,6 +299,7 @@ class DialogHelperBridge:
             + guard_js
             + r"""
         const text = %s;
+        const copyText = %s;
         const titleHint = %s;
         function findTitleEl() {
             if (!titleHint) return null;
@@ -351,15 +357,15 @@ class DialogHelperBridge:
                     "font-size:12px", "line-height:1", "pointer-events:auto", "cursor:pointer",
                 ].join(";");
             }
-            pill.title = "Click to copy call signature";
+            pill.title = "Click to copy " + copyText;
             pill.textContent = "";
             const span = document.createElement("span");
             span.textContent = text;
             span.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
             pill.onclick = () => {
                 if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(text).then(() => {
-                        span.textContent = "Copied " + text;
+                    navigator.clipboard.writeText(copyText).then(() => {
+                        span.textContent = "Copied " + copyText;
                         setTimeout(() => { span.textContent = text; }, 1100);
                     }).catch(() => {});
                 }
@@ -369,7 +375,7 @@ class DialogHelperBridge:
         mountPill();
         })();
         """
-            % (json.dumps(signature_label), json.dumps(title_hint))
+            % (json.dumps(signature_label), json.dumps(copy_text), json.dumps(title_hint))
         )
         await self._acall("browser", js, wait=False)
 
@@ -637,6 +643,7 @@ class ActiveFrame:
     direct_parent_return: bool = False
     explicit_edit: bool = False
     raw_call_name: str = ""
+    had_inputs_cell: bool = False
 
     def to_checkpoint(self) -> dict[str, Any]:
         return {
@@ -653,6 +660,7 @@ class ActiveFrame:
             "direct_parent_return": self.direct_parent_return,
             "explicit_edit": self.explicit_edit,
             "raw_call_name": self.raw_call_name,
+            "had_inputs_cell": self.had_inputs_cell,
         }
 
 
@@ -1125,6 +1133,19 @@ class LitlibRuntime:
         origin = typing.get_origin(ann)
         if origin is typing.Union or str(type(ann)) == "<class 'types.UnionType'>":
             return any(LitlibRuntime._matches_annotation(val, a) for a in typing.get_args(ann))
+        if origin is tuple:
+            if not isinstance(val, tuple):
+                return False
+            t_args = typing.get_args(ann)
+            if not t_args:
+                return True
+            if len(t_args) == 1 and t_args[0] == ():
+                return len(val) == 0
+            if len(t_args) == 2 and t_args[1] is Ellipsis:
+                return True
+            return len(val) == len(t_args) and all(
+                LitlibRuntime._matches_annotation(v, a) for v, a in zip(val, t_args, strict=True)
+            )
         if origin is not None:
             return isinstance(val, origin) if isinstance(origin, type) else True
         if ann is float:
@@ -1181,6 +1202,66 @@ class LitlibRuntime:
                 f"${call_name}: return value expected {return_type}, "
                 f"got {type(value).__name__} ({value!r})"
             )
+
+    @classmethod
+    def _validate_input_annotations(
+        cls,
+        call_name: str,
+        parsed_inputs: ParsedInputs,
+        inputs_bound: dict[str, Any],
+        namespace: dict[str, Any] | None = None,
+    ) -> None:
+        """Strictly validate `# inputs:` annotations on `%return` (catches typos like `flo` AND live input mismatches)."""
+        if not parsed_inputs.params:
+            return
+        eval_ns: dict[str, Any] = {"Any": Any}
+        if namespace:
+            eval_ns.update(namespace)
+        for p in parsed_inputs.params:
+            if not p.annotation or not p.annotation.strip():
+                continue
+            ann_str = p.annotation.strip()
+            try:
+                resolved = eval(ann_str, eval_ns)
+            except Exception as exc:
+                raise TypeError(
+                    f"${call_name}: invalid input type '{ann_str}' for '{p.name}' ({type(exc).__name__}: {exc})"
+                ) from None
+            if not cls._is_valid_type_annotation(resolved):
+                raise TypeError(
+                    f"${call_name}: '{ann_str}' for '{p.name}' is not a valid type annotation (got {type(resolved).__name__})"
+                )
+            if p.name in inputs_bound:
+                val = inputs_bound[p.name]
+                if not cls._matches_annotation(val, resolved):
+                    raise TypeError(
+                        f"${call_name}: input '{p.name}' is {type(val).__name__} ({val!r}), "
+                        f"which doesn't match annotation '{ann_str}' — update `# inputs:` to change or widen its type."
+                    )
+
+    @classmethod
+    def _detect_input_mismatches(
+        cls,
+        parsed_inputs: ParsedInputs,
+        inputs_bound: dict[str, Any],
+        namespace: dict[str, Any] | None = None,
+    ) -> list[str]:
+        """Non-raising helper to surface input-type mismatches in the `$!` unfold header."""
+        eval_ns: dict[str, Any] = {"Any": Any}
+        if namespace:
+            eval_ns.update(namespace)
+        mismatches: list[str] = []
+        for p in parsed_inputs.params:
+            if not p.annotation or p.name not in inputs_bound:
+                continue
+            try:
+                resolved = eval(p.annotation.strip(), eval_ns)
+            except Exception:
+                continue
+            val = inputs_bound[p.name]
+            if not cls._matches_annotation(val, resolved):
+                mismatches.append(f"`{p.name}` (got `{type(val).__name__}`, annotated `{p.annotation.strip()}`)")
+        return mismatches
 
     @classmethod
     def _validate_call_args(
@@ -1452,13 +1533,23 @@ class LitlibRuntime:
         header_msgid: str | None = None
         footer_msgid: str | None = None
         focus_msgid: str | None = None
+        had_inputs_cell = False
         footer_text = f"#### ↰ end `${call_name}`"
         if self.dh.available:
             status_tag = f"error: {error_summary}" if error_summary else ("editing" if is_edit else "new")
             sig_disp = f"({inputs_spec})" if inputs_spec else "()"
+            eff_parsed_in = parse_inputs_spec(inputs_spec, style="meta")
+            input_mismatches = self._detect_input_mismatches(
+                eff_parsed_in, inputs_bound, self.ip.user_ns if self.ip is not None else None
+            )
+            mismatch_line = (
+                f"\n⚠ Type mismatch on {', '.join(input_mismatches)} — update `# inputs:` before `%return`."
+                if input_mismatches
+                else ""
+            )
             header_text = (
                 f"#### ↳ `${call_name}{sig_disp}` ({status_tag})\n"
-                f"Finish with `%return <expr>` or undo with `%revert`."
+                f"Finish with `%return <expr>` or undo with `%revert`.{mismatch_line}"
             )
             anchor = caller_msgid
             header_msgid = await self.dh.add_msg(
@@ -1475,10 +1566,32 @@ class LitlibRuntime:
                 # Dump the exact literate cells & outputs from `notebooks/<call_name>.ipynb`.
                 # If the call signature changed (e.g. `$!step2()` with 0 args when `step2` had `# inputs: a`),
                 # update the unfolded inputs cell automatically to match the new call arguments.
+                existing_msgs = notebook_to_messages(existing_nb)
+                has_explicit_inputs_cell = any(
+                    m["msg_type"] == "code" and parse_inputs_cell(m["content"]) is not None for m in existing_msgs
+                )
+                has_typed_metadata = (not has_explicit_inputs_cell) and any(
+                    bool(p.annotation) for p in eff_parsed_in.params
+                )
+                if has_typed_metadata:
+                    # Surface metadata-only input annotations so `$!` makes editing/widening types a 1-line change.
+                    surf_mid = await self.dh.add_msg(
+                        f"# inputs: {inputs_spec}".rstrip(),
+                        msg_type="code",
+                        msgid=anchor,
+                        position="after",
+                        meta={"litlib_frame": fid, "litlib_role": "inputs"},
+                    )
+                    inserted.append(surf_mid)
+                    anchor = surf_mid
+                    had_inputs_cell = True
+                elif has_explicit_inputs_cell:
+                    had_inputs_cell = True
+
                 first_code_mid: str | None = None
                 first_body_mid: str | None = None
                 updated_inputs = False
-                for cell_msg in notebook_to_messages(existing_nb):
+                for cell_msg in existing_msgs:
                     cell_content = cell_msg["content"]
                     is_in_cell = cell_msg["msg_type"] == "code" and parse_inputs_cell(cell_content) is not None
                     if is_in_cell and sig_changed and not updated_inputs:
@@ -1537,6 +1650,7 @@ class LitlibRuntime:
                     )
                     inserted.append(inputs_mid)
                     after_anchor = inputs_mid
+                    had_inputs_cell = True
                 footer_msgid = await self.dh.add_msg(
                     footer_text,
                     msg_type="note",
@@ -1578,6 +1692,7 @@ class LitlibRuntime:
             direct_parent_return=direct_parent_return,
             explicit_edit=explicit_edit,
             raw_call_name=raw_call_name or call_name,
+            had_inputs_cell=had_inputs_cell,
         )
         self._frame_stack.append(frame)
         self._save_checkpoint()
@@ -1699,7 +1814,30 @@ class LitlibRuntime:
         eff_action = on_return or self.config.on_return
         to_save, all_frame_ids = await self._acollect_frame_slice(frame, return_msgid=_return_msgid)
 
-        # Validate `%return expr -> T` BEFORE saving or closing the frame so mismatches keep the frame open!
+        # Validate `# inputs:` and `%return expr -> T` BEFORE saving or closing the frame so mismatches keep it open!
+        live_ns = self.ip.user_ns if self.ip is not None else None
+        explicit_pi: ParsedInputs | None = None
+        for m in to_save:
+            if m.get("msg_type", "code") == "code":
+                pi = parse_inputs_cell(str(m.get("content") or ""))
+                if pi is not None:
+                    explicit_pi = pi
+                    break
+        if explicit_pi is not None:
+            eff_inputs = explicit_pi
+            eff_inputs_spec = explicit_pi.raw_spec
+        elif frame.had_inputs_cell:
+            # User deleted the `# inputs:` cell during `$!` edit -> drop old type annotations while keeping names/defaults
+            old_pi = parse_inputs_spec(frame.inputs_spec, style="meta")
+            eff_inputs_spec = self._format_valid_signature(
+                [(p.name, None, p.default_expr) for p in old_pi.params]
+            )
+            eff_inputs = parse_inputs_spec(eff_inputs_spec, style="meta")
+        else:
+            eff_inputs_spec = frame.inputs_spec
+            eff_inputs = parse_inputs_spec(eff_inputs_spec, style="meta")
+        self._validate_input_annotations(frame.call_name, eff_inputs, frame.inputs_bound, live_ns)
+
         eff_return_type = return_type
         if eff_return_type is None and to_save:
             for ln in reversed(str(to_save[-1].get("content") or "").splitlines()):
@@ -1708,12 +1846,11 @@ class LitlibRuntime:
                     eff_return_type = pr.return_type
                     break
         if eff_return_type:
-            live_ns = self.ip.user_ns if self.ip is not None else None
             self._validate_return_type(frame.call_name, value, eff_return_type, live_ns, strict=True)
 
         # 1. Save full literate dialog to `notebooks/<call_name>.ipynb` (with inputs signature in metadata) & compile
         if to_save:
-            nb = messages_to_notebook(to_save, inputs_spec=frame.inputs_spec)
+            nb = messages_to_notebook(to_save, inputs_spec=eff_inputs_spec)
             write_notebook(nb, frame.nb_path)
             compile_notebook(frame.nb_path, self.root_dir, notebooks_dir=self.config.notebooks_dir, force=True)
             self.index.index_notebook(frame.nb_path, force=True)

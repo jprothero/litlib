@@ -1671,6 +1671,105 @@ def test_caller_output_preserved_on_replay_print_and_bare_expr(tmp_path: Path) -
     unload_ipython_extension(ip)
 
 
+def test_copyable_call_snippet_tuple_types_and_strict_input_typing(tmp_path: Path) -> None:
+    """Click-to-copy strips types/`-> T`, fixed tuples validate elements, and `%return` enforces `# inputs:` strictly."""
+    import asyncio
+    from litlib.transform import format_call_snippet
+
+    # 1. Runnable call snippet formatting (display keeps full signature, click-to-copy stays valid Python!)
+    assert format_call_snippet("clean_pos", "(xs) -> list[int]") == "$clean_pos(xs)"
+    assert (
+        format_call_snippet("qa.scale", "(xs: list[float], factor: float = 2.0) -> list[float]")
+        == "$qa.scale(xs, factor=2.0)"
+    )
+    assert format_call_snippet("ml.fit_line", "(xs, ys) -> tuple[float, float]") == "$ml.fit_line(xs, ys)"
+    assert format_call_snippet("no_args", "() -> int") == "$no_args()"
+
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+
+    # 2. Fixed-length `tuple[float, float]` validation vs variadic `tuple[int, ...]`
+    assert rt._matches_annotation((1.5, 2), tuple[float, float]) is True
+    assert rt._matches_annotation((1.5, "bad"), tuple[float, float]) is False
+    assert rt._matches_annotation((1.5, 2.0, 3.0), tuple[float, float]) is False
+    assert rt._matches_annotation((1, 2, 3), tuple[int, ...]) is True
+
+    # 3. Typo in `# inputs:` (`flo`) raises TypeError on `%return` and keeps frame open!
+    ip.user_ns["xs"] = [1, 2, 3]
+    m_call = dh.add_msg("res = $scale(xs, factor=2.0)", msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell("res = $scale(xs, factor=2.0)")
+    body_m = dh.msgs[-3]
+    ret_m = dh.msgs[-2]
+    dh.update_msg(body_m["id"], content="# inputs: xs: list[int], factor: flo = 2.0\nout = [x * factor for x in xs]")
+    dh.current_id = body_m["id"]
+    ip.run_cell("out = [x * factor for x in xs]")
+    dh.update_msg(ret_m["id"], content="%return out -> list[float]")
+    dh.current_id = ret_m["id"]
+    with pytest.raises(TypeError, match="invalid input type 'flo'"):
+        ip.run_cell("%return out -> list[float]")
+    assert len(rt._frame_stack) == 1  # frame stayed open!
+
+    # Fix typo -> succeeds and saves cleanly
+    dh.update_msg(body_m["id"], content="# inputs: xs: list[int], factor: float = 2.0\nout = [x * float(factor) for x in xs]")
+    dh.current_id = body_m["id"]
+    ip.run_cell("out = [x * float(factor) for x in xs]")
+    dh.current_id = ret_m["id"]
+    assert ip.run_cell("%return out -> list[float]") == [2.0, 4.0, 6.0]
+    assert len(rt._frame_stack) == 0
+
+    # Verify search card displays full `-> list[float]` yet `onclick` copies runnable `$scale(xs, factor=2.0)`!
+    sr_html = rt.search("scale")._repr_html_()
+    assert "list[float]" in sr_html
+    assert 'writeText(&quot;$scale(xs, factor=2.0)&quot;)' in sr_html
+
+    # 4. `$!scale(xs, factor="3")` unfolds with mismatch warning; `%return` rejects stale `float` until widened!
+    m_edit = dh.add_msg('res2 = $!scale(xs, factor="3")', msg_type="code")
+    dh.current_id = m_edit
+    ip.run_cell('res2 = $!scale(xs, factor="3")')
+    hdr_m = next(m for m in dh.msgs if (m.get("meta") or {}).get("litlib_role") == "header" and "$scale" in m["content"])
+    assert "Type mismatch" in hdr_m["content"] and "`factor`" in hdr_m["content"]
+
+    edit_body = next(m for m in dh.msgs if "# inputs: xs: list[int], factor: float = 2.0" in m["content"])
+    edit_ret = next(m for m in dh.msgs if m["content"].strip().startswith("%return out"))
+    dh.current_id = edit_body["id"]
+    ip.run_cell("out = [x * float(factor) for x in xs]")
+    dh.current_id = edit_ret["id"]
+    with pytest.raises(TypeError, match="doesn't match annotation 'float'"):
+        ip.run_cell("%return out -> list[float]")
+    assert len(rt._frame_stack) == 1  # frame stayed open!
+
+    # Widen `# inputs:` -> succeeds and `$scale(xs, factor="4")` now works directly!
+    dh.update_msg(
+        edit_body["id"],
+        content="# inputs: xs: list[int], factor: float | str = 2.0\nout = [x * float(factor) for x in xs]",
+    )
+    dh.current_id = edit_ret["id"]
+    assert ip.run_cell("%return out -> list[float]") == [3.0, 6.0, 9.0]
+    assert ip.run_cell('$scale([1, 2], factor="4")') == [4.0, 8.0]
+
+    # 5. Metadata-only typed notebook (e.g. from `&litlib_extract`) surfaces `# inputs:` on `$!`,
+    #    and deleting that `# inputs:` cell drops the annotations cleanly!
+    litlib_extract = ip.user_ns["litlib_extract"]
+    m_src = dh.add_msg("y = [v + 1 for v in scores]", msg_type="code")
+    asyncio.run(litlib_extract("bump", [m_src], inputs="scores: list[int]", return_expr="y", replace=False))
+    ip.user_ns["scores"] = [10, 20]
+    m_bump_edit = dh.add_msg("$!bump(scores)", msg_type="code")
+    dh.current_id = m_bump_edit
+    ip.run_cell("$!bump(scores)")
+    surfaced = [m for m in dh.msgs if m["content"].strip() == "# inputs: scores: list[int]"]
+    assert len(surfaced) == 1
+    # Delete the surfaced `# inputs:` cell -> `%return` clears annotations so `$bump("hi")` (or tuple) isn't blocked by `list[int]`!
+    dh.del_msgs([surfaced[0]["id"]])
+    bump_ret = next(m for m in dh.msgs if m["content"].strip() == "%return y")
+    dh.current_id = bump_ret["id"]
+    ip.run_cell("y = [v + 1 for v in scores]")
+    assert ip.run_cell("%return y") == [11, 21]
+    saved_bump = read_notebook(tmp_path / "notebooks" / "bump.ipynb")
+    assert saved_bump.metadata.get("litlib", {}).get("inputs") == "scores"
+
+    unload_ipython_extension(ip)
+
+
 
 
 
