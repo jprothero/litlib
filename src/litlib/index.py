@@ -417,7 +417,7 @@ class NotebookIndex:
             name_sim = _subtoken_maxsim(q_tokens, eff_name_tokens)
             note_sim = _subtoken_maxsim(q_tokens, e.note_tokens)
             code_sim = _subtoken_maxsim(q_tokens, e.code_tokens)
-            maxsim_scores[e.call_name] = max(name_sim, 0.9 * note_sim, 0.5 * code_sim)
+            maxsim_scores[e.call_name] = max(name_sim, 0.9 * note_sim, 0.6 * code_sim)
             leaf_tokens = _subtokenize(e.call_name.rsplit(".", 1)[-1])
             peak_name_scores[e.call_name] = _peak_name_sim(q_tokens, leaf_tokens)
 
