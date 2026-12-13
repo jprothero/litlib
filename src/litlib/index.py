@@ -378,18 +378,23 @@ class NotebookIndex:
         # 1. Weighted field BM25 (name/signature > notes > code)
         n_docs = len(docs)
         df: Counter[str] = Counter()
-        doc_tf_maps: dict[str, tuple[Counter[str], Counter[str], Counter[str], int]] = {}
+        doc_tf_maps: dict[str, tuple[list[str], Counter[str], Counter[str], Counter[str], int]] = {}
         total_len = 0
         for e in docs:
-            c_name = Counter(e.name_tokens)
+            if clean_prefix and e.call_name.startswith(clean_prefix + "."):
+                scoped_name = e.call_name[len(clean_prefix) + 1 :]
+                eff_name_tokens = _subtokenize(f"{scoped_name} {e.signature}")
+            else:
+                eff_name_tokens = e.name_tokens
+            c_name = Counter(eff_name_tokens)
             c_note = Counter(e.note_tokens)
             c_code = Counter(e.code_tokens)
             all_terms = set(c_name) | set(c_note) | set(c_code)
             for t in all_terms:
                 df[t] += 1
-            dlen = len(e.name_tokens) + len(e.note_tokens) + len(e.code_tokens)
+            dlen = len(eff_name_tokens) + len(e.note_tokens) + len(e.code_tokens)
             total_len += dlen
-            doc_tf_maps[e.call_name] = (c_name, c_note, c_code, max(1, dlen))
+            doc_tf_maps[e.call_name] = (eff_name_tokens, c_name, c_note, c_code, max(1, dlen))
 
         avg_dl = max(1.0, total_len / n_docs)
         k1, b = 1.2, 0.75
@@ -398,7 +403,7 @@ class NotebookIndex:
         peak_name_scores: dict[str, float] = {}
 
         for e in docs:
-            c_name, c_note, c_code, dlen = doc_tf_maps[e.call_name]
+            eff_name_tokens, c_name, c_note, c_code, dlen = doc_tf_maps[e.call_name]
             b_score = 0.0
             for qt in q_tokens:
                 tf = 3.0 * c_name.get(qt, 0) + 2.0 * c_note.get(qt, 0) + 1.0 * c_code.get(qt, 0)
@@ -409,7 +414,7 @@ class NotebookIndex:
             bm25_scores[e.call_name] = b_score
 
             # 2. Subtoken late-interaction MaxSim (prioritizing name + notes; code weighted lower so local vars like `out` don't match `outer`)
-            name_sim = _subtoken_maxsim(q_tokens, e.name_tokens)
+            name_sim = _subtoken_maxsim(q_tokens, eff_name_tokens)
             note_sim = _subtoken_maxsim(q_tokens, e.note_tokens)
             code_sim = _subtoken_maxsim(q_tokens, e.code_tokens)
             maxsim_scores[e.call_name] = max(name_sim, 0.9 * note_sim, 0.5 * code_sim)
