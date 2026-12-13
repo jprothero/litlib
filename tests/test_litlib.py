@@ -460,7 +460,7 @@ def test_inline_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     header_m, body_m, ret_m, footer_m = dh.msgs[3:7]
     assert header_m["msg_type"] == "note" and "$clean_pos(raw)" in header_m["content"]
     assert body_m["content"] == "" and ret_m["content"] == "%return "
-    assert footer_m["msg_type"] == "note" and "↩ end `$clean_pos`" in footer_m["content"]
+    assert footer_m["msg_type"] == "note" and "└ end `$clean_pos`" in footer_m["content"]
     # Focus JS waits for the last inserted cell (closing bookend) and aligns the caller `$` cell to the top
     assert dh.browser_scripts
     focus_js = dh.browser_scripts[-1]
@@ -497,7 +497,7 @@ def test_inline_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     saved_nb = read_notebook(tmp_path / "notebooks" / "clean_pos.ipynb")
     saved_msgs = notebook_to_messages(saved_nb)
     assert any(m["msg_type"] == "prompt" for m in saved_msgs)
-    assert not any("↩ end" in m["content"] for m in saved_msgs)
+    assert not any("└ end" in m["content"] for m in saved_msgs)
     assert ip.run_cell("$clean_pos([10, -5, 20])") == [10, 20]
 
     # 2. Now test `$!clean_pos` edit + `%return --delete` (with a trailing cell to verify focus advances past caller!)
@@ -720,7 +720,7 @@ def test_default_delete_body_focus_and_multi_dollar_pause_auto_resume(tmp_path: 
     assert "$step1(x)" in header_m["content"]
     assert body_m["content"] == ""
     assert ret_m["content"] == "%return "
-    assert "↩ end `$step1`" in footer_m["content"]
+    assert "└ end `$step1`" in footer_m["content"]
     assert dh.last_added_id == body_m["id"]
     assert dh.browser_scripts and json.dumps(body_m["id"]) in dh.browser_scripts[-1]
     assert "const wantEdit = true;" in dh.browser_scripts[-1]

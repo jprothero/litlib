@@ -1332,7 +1332,7 @@ class LitlibRuntime:
         header_msgid: str | None = None
         footer_msgid: str | None = None
         focus_msgid: str | None = None
-        footer_text = f"#### ↩ end `${call_name}`"
+        footer_text = f"#### └ end `${call_name}`"
         if self.dh.available:
             status_tag = f"error: {error_summary}" if error_summary else ("editing" if is_edit else "new")
             sig_disp = f"({inputs_spec})" if inputs_spec else "()"
