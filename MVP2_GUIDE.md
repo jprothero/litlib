@@ -46,14 +46,14 @@ Everything currently lives in 10 small, dependency-layered modules:
 | Module | Depends On | Key Entry Points & What to Look At |
 |---|---|---|
 | `config.py` | *(none)* | `PACKAGE_VERSION`, `LitlibConfig`, `detect_workspace_root`, `load_config`, `save_config` |
-| `transform.py` | *(none)* | `transform_source`, `ipython_input_transformer`, `$` / `$.` / `$!` / `$?` / `$!?`, inline types |
+| `transform.py` | *(none)* | `transform_source`, `ipython_input_transformer`, `$` / `$.` / `$!` / `$?` / `$?!`, inline types |
 | `resolver.py` | `transform` | `resolve_notebook_path`, `resolve_relative_prefix`, `iter_notebooks`, `iter_prefix_notebooks`, `clean_notebook`, `compile_notebook`, `archive_notebooks`, `move_notebooks` |
 | `index.py` | `resolver`, `transform` | `NotebookIndex`, `SearchResults`, BM25 + subtoken MaxSim scoring, opt-in `$_prefix."q"` |
 | `exporter.py` | `resolver`, `transform` | `AUTO_EXPORT_MARKER`, `export_namespace` (pure-`$` functions + hoisted classes, zero `litlib` dep) |
 | `docs.py` | `resolver`, `transform` | `render_namespace_spec`, `sync_spec_file` (`--check`), `build_docs` (GitHub Pages HTML), `preview_docs`, `create_fasthtml_app` |
 | `publisher.py` | `exporter`, `docs` | `publish_namespace` (export + docs + pytest gate + CI/PyPI OIDC/Pages workflows + `gh repo create`) |
 | `cli.py` | all above | `init_workspace`, `merge_craft_notebook`, `build_parser`, `main` (`init`, `search`, `index`, `clean`, `archive`, `mv`, `export`, `docs`, `publish`) |
-| `runtime.py` | all above | `DialogHelperBridge`, `ActiveFrame`, `LitlibRuntime`, built-in `$_litlib.*`, `$?`/`$!?` AI scratchpad + caching |
+| `runtime.py` | all above | `DialogHelperBridge`, `ActiveFrame`, `LitlibRuntime`, built-in `$_litlib.*`, `$?`/`$?!` AI scratchpad + caching & `exported=1` promotion |
 | `__init__.py` | all above | `load_ipython_extension`, `unload_ipython_extension`, `&litlib_*` aliases |
 
 **Tests:** `tests/test_litlib.py` (32 tests covering transform, compiler, index, mock SolveIt inline runtime, CLI, `CRAFT.ipynb`, `&litlib_extract`, `&litlib_mv`, inline call-site typing, explicit `$.` relative syntax, `$?`/`$!?` AI scratchpad caching, pure-`$` export, docs/spec sync, publish, and built-in `$_litlib.*`). Run anytime with:

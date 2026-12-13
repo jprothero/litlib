@@ -2222,9 +2222,11 @@ def test_explicit_relative_dollar_syntax(tmp_path: Path) -> None:
 
 
 def test_ai_scratchpad_prompt_and_caching(tmp_path: Path) -> None:
-    """`$?"..."` unfolds a SolveIt Prompt cell, isolates temp vars, caches by `(context_hash, prompt)`, and `$!?"..."` forces refresh."""
+    """`$?"..."` unfolds a SolveIt Prompt cell, promotes `exported=1` cells on `%return`, caches by `(context_hash, prompt)`, and `$?!"..."` forces refresh."""
     assert "__litlib__.prompt('explain x')" in transform_source("$?'explain x'")
-    assert "_force=True" in transform_source('$!?"explain x"')
+    assert "_force=True" in transform_source('$?!"explain x"')
+    assert "_force=True" in transform_source('$!?"explain x"')  # alias still accepted
+    assert "_force=True" in transform_source('$?!(msg)')
     assert "_assign='ans'" in transform_source('ans = $?"explain x"')
     assert "_implicit_none=True" in transform_source("%return")
 
@@ -2267,16 +2269,24 @@ def test_ai_scratchpad_prompt_and_caching(tmp_path: Path) -> None:
     assert getattr(cached, "cached", False) is True
     assert "cached `$?` result" in cached._repr_markdown_()
 
-    # 4. `$!?"summarize xs"` bypasses cache and re-unfolds cleanly, and `%return <expr>` caches JSON values!
-    m_force = dh.add_msg('val = $!?"summarize xs"', msg_type="code")
+    # 4. `$?!"summarize xs"` bypasses cache and re-unfolds cleanly; cells marked `exported=1` stay promoted in main dialog!
+    m_force = dh.add_msg('val = $?!"summarize xs"', msg_type="code")
     dh.current_id = m_force
-    ip.run_cell('val = $!?"summarize xs"')
+    ip.run_cell('val = $?!"summarize xs"')
     assert len(rt._frame_stack) == 1
+    prompt_m2 = next(m for m in dh.msgs if m.get("msg_type") == "prompt")
+    # Inside the scratchpad: 1 unexported scratch cell (should fold away) + 1 exported Note + 1 exported Code cell (should stay!)
+    m_tmp = dh.add_msg("# scratch check\nlen(xs)", msg_type="code", msgid=prompt_m2["id"], position="after", exported=0)
+    m_prom_note = dh.add_msg("Summary note promoted to main dialog.", msg_type="note", msgid=m_tmp, position="after", exported=1)
+    m_prom_code = dh.add_msg("#| export\ntotal = sum(xs)", msg_type="code", msgid=m_prom_note, position="after", exported=0)
     ret_m2 = next(m for m in dh.msgs if m["content"].strip() == "%return")
     dh.update_msg(ret_m2["id"], content="%return {'count': 3, 'sum': 6}")
     dh.current_id = ret_m2["id"]
     assert ip.run_cell("%return {'count': 3, 'sum': 6}") == {"count": 3, "sum": 6}
     assert ip.user_ns["val"] == {"count": 3, "sum": 6}
+    remaining_ids = {m["id"] for m in dh.msgs}
+    assert m_prom_note in remaining_ids and m_prom_code in remaining_ids
+    assert m_tmp not in remaining_ids and prompt_m2["id"] not in remaining_ids
 
     # Cached JSON result round-trips on the next non-forced `$?"summarize xs"` at the same context!
     dh.current_id = m_force

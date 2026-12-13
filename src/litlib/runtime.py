@@ -542,7 +542,7 @@ class _LitlibAnswer(str):
     def _repr_markdown_(self) -> str:
         body = str(self)
         if getattr(self, "cached", False):
-            return f"{body}\n\n---\n<sub>⚡ cached `$?` result (`{getattr(self, 'cache_key', '')}`) — re-run with `$!?\"...\"` to re-query</sub>"
+            return f"{body}\n\n---\n<sub>⚡ cached `$?` result (`{getattr(self, 'cache_key', '')}`) — re-run with `$?!\"...\"` to re-query</sub>"
         return body
 
 
@@ -2237,8 +2237,11 @@ class LitlibRuntime:
         eff_action = on_return or self.config.on_return
         to_save, all_frame_ids = await self._acollect_frame_slice(frame, return_msgid=_return_msgid)
 
-        # Ephemeral `$?` AI scratchpad approval path: cache by `(context_hash, prompt)` without compiling/indexing
+        # Ephemeral `$?` AI scratchpad approval path: cache by `(context_hash, prompt)` without compiling/indexing.
+        # Any non-return cell inside the scratchpad marked Export (`exported=1` or `#| export`) is promoted into the main dialog!
         if frame.is_ai_scratch:
+            from litlib.resolver import _EXPORT_DIRECTIVE
+
             eff_value = value
             if _implicit_none:
                 ai_reply = ""
@@ -2247,6 +2250,25 @@ class LitlibRuntime:
                         ai_reply = str(m["output"]).strip()
                         break
                 eff_value = _LitlibAnswer(ai_reply, cached=False, cache_key=frame.ai_cache_key)
+
+            promoted_ids: set[str] = set()
+            for m in to_save:
+                mid = str(m.get("id") or "")
+                if not mid:
+                    continue
+                mtype = m.get("msg_type", "code")
+                src = str(m.get("content") or "")
+                if mtype == "code" and any(parse_return_line(ln) is not None for ln in src.splitlines()):
+                    continue
+                is_marked = bool(m.get("exported"))
+                if not is_marked and mtype == "code":
+                    for ln in src.splitlines():
+                        if ln.strip():
+                            is_marked = bool(_EXPORT_DIRECTIVE.match(ln))
+                            break
+                if is_marked:
+                    promoted_ids.add(mid)
+
             if to_save:
                 nb = messages_to_notebook(to_save)
                 res_kind = "markdown"
@@ -2270,6 +2292,7 @@ class LitlibRuntime:
                     "saved_at": round(time.time(), 3),
                     "result_kind": res_kind,
                     "result_value": res_val,
+                    "promoted_count": len(promoted_ids),
                 }
                 write_notebook(nb, frame.nb_path)
                 self._prune_ai_scratch_cache()
@@ -2283,12 +2306,14 @@ class LitlibRuntime:
                 if not self.dh.available or not all_frame_ids:
                     return
                 if eff_action == "delete":
-                    await self.dh.del_msgs(all_frame_ids)
+                    to_del = [mid for mid in all_frame_ids if mid not in promoted_ids]
+                    if to_del:
+                        await self.dh.del_msgs(to_del)
                 else:
                     header_id = all_frame_ids[0]
                     boundary_id = frame.footer_msgid or all_frame_ids[-1]
                     for mid in all_frame_ids[1:]:
-                        if mid == boundary_id:
+                        if mid == boundary_id or mid in promoted_ids:
                             continue
                         await self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
                     await self.dh.update_msg(

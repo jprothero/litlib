@@ -476,9 +476,12 @@ def _rewrite_dollar_exprs(
             is_edit = True
             j += 1
 
-        # 2a. Ephemeral AI scratchpad prompt: `$?"prompt"` / `$!?"prompt"` / `$?(expr)` / `$!?(expr)`
+        # 2a. Ephemeral AI scratchpad prompt: `$?"prompt"`, `$?!"prompt"` (canonical force), `$!?"prompt"` (alias), `$?(expr)`
         if j < n and code[j] == "?":
             pq = j + 1
+            if pq < n and code[pq] == "!":
+                is_edit = True
+                pq += 1
             while pq < n and code[pq] in (" ", "\t"):
                 pq += 1
             prompt_expr: str | None = None
