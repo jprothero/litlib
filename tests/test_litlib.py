@@ -1559,6 +1559,10 @@ def test_dollar_tab_completion_and_ipython_completer(tmp_path: Path) -> None:
                 ("sub.", "module"),
             ]
             assert c_edit[0][:2] == (5, 5)
+            # Empty namespace (`$empty.` or `$qa.zzz`) must return ZERO suggestions (no file/Jedi fallback noise!)
+            shell.user_ns["empty"] = {"a": 1}
+            assert list(shell.Completer.completions("$empty.", 7)) == []
+            assert list(shell.Completer.completions("$qa.zzz", 7)) == []
     finally:
         unload_ipython_extension(shell)
 

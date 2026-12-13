@@ -764,6 +764,34 @@ class LitlibRuntime:
         completer.custom_matchers.append(_litlib_dollar_matcher)
         self._completer_matcher = _litlib_dollar_matcher
 
+        # IPython's `suppress=True` only suppresses competing matchers when completions are non-empty,
+        # so wrap `_complete` cleanly to return zero noise when `$ns.` has 0 matching notebooks!
+        orig_complete = getattr(completer, "_litlib_orig_complete", None) or getattr(completer, "_complete", None)
+        if callable(orig_complete):
+            completer._litlib_orig_complete = orig_complete
+
+            def _litlib_wrapped_complete(*, cursor_line: int, cursor_pos: int | None, line_buffer: str | None = None, text: str | None = None, full_text: str | None = None) -> Any:
+                buf = line_buffer
+                if not buf and full_text:
+                    lines = full_text.split("\n")
+                    buf = lines[cursor_line] if 0 <= cursor_line < len(lines) else ""
+                if buf is None:
+                    buf = text or ""
+                pos = len(buf) if cursor_pos is None else cursor_pos
+                res = self.complete_dollar(buf[:pos])
+                if res is not None and not res[1]:
+                    completer.matches = []
+                    return {}
+                return orig_complete(
+                    cursor_line=cursor_line,
+                    cursor_pos=cursor_pos,
+                    line_buffer=line_buffer,
+                    text=text,
+                    full_text=full_text,
+                )
+
+            completer._complete = _litlib_wrapped_complete
+
     def unregister_completer(self) -> None:
         completer = getattr(self.ip, "Completer", None)
         if completer is None or not hasattr(completer, "custom_matchers"):
@@ -771,6 +799,13 @@ class LitlibRuntime:
         completer.custom_matchers[:] = [
             fn for fn in completer.custom_matchers if getattr(fn, "__name__", "") != "_litlib_dollar_matcher"
         ]
+        orig_complete = getattr(completer, "_litlib_orig_complete", None)
+        if callable(orig_complete):
+            completer._complete = orig_complete
+            try:
+                delattr(completer, "_litlib_orig_complete")
+            except Exception:
+                pass
         self._completer_matcher = None
 
     def snapshot_baseline_ns(self) -> None:
