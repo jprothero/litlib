@@ -322,18 +322,18 @@ class DialogHelperBridge:
                     titleEl.insertAdjacentElement("afterend", pill);
                 }
                 pill.style.cssText = [
-                    "display:inline-flex", "align-items:center", "gap:6px",
+                    "display:inline-flex", "align-items:center", "position:relative", "top:2px",
                     "margin-left:10px", "vertical-align:middle", "flex-shrink:0",
-                    "max-width:34vw", "height:26px", "padding:0 8px", "border-radius:6px",
+                    "max-width:34vw", "height:26px", "padding:0 9px", "border-radius:6px",
                     themeCss, "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
                     "font-size:12px", "line-height:1", "pointer-events:auto", "cursor:pointer",
                 ].join(";");
             } else {
                 if (!pill.parentElement) document.body.appendChild(pill);
                 pill.style.cssText = [
-                    "position:fixed", "top:10px", "left:50%%", "transform:translateX(-50%%)", "z-index:2147483647",
-                    "display:inline-flex", "align-items:center", "gap:6px",
-                    "max-width:36vw", "height:26px", "padding:0 8px", "border-radius:6px",
+                    "position:fixed", "top:12px", "left:50%%", "transform:translateX(-50%%)", "z-index:2147483647",
+                    "display:inline-flex", "align-items:center",
+                    "max-width:36vw", "height:26px", "padding:0 9px", "border-radius:6px",
                     themeCss, "box-shadow:0 1px 2px rgba(0,0,0,0.06)",
                     "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
                     "font-size:12px", "line-height:1", "pointer-events:auto", "cursor:pointer",
@@ -352,12 +352,7 @@ class DialogHelperBridge:
                     }).catch(() => {});
                 }
             };
-            const close = document.createElement("button");
-            close.textContent = "\u00d7";
-            close.title = "Dismiss";
-            close.style.cssText = `background:none;border:none;color:${dark ? "#94a3b8" : "#9ca3af"};cursor:pointer;font-size:14px;padding:0 0 1px 2px;line-height:1;`;
-            close.onclick = (e) => { e.stopPropagation(); pill.remove(); };
-            pill.append(span, close);
+            pill.append(span);
         }
         mountPill();
         })();
