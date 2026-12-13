@@ -99,6 +99,9 @@ Generate clean `nbdev`-style static docs directly from `notebooks/<namespace>/`:
 - Pull Markdown notes, signatures + type annotations (`extract_notebook_signature`), exported code/docstrings, and cross-notebook `$` call links.
 - Emit clean static Markdown (MkDocs / Quarto / GitHub Pages ready) or zero-dependency static HTML.
 
+### Cleanup Notes for MVP2
+- **Remove `pycachy` default/dependency:** `pycachy` only caches in-kernel Python LLM SDK calls, not SolveIt UI Prompt cells. Drop `pycachy` from `pyproject.toml`, `config.py`, `cli.py` (`CRAFT.ipynb` setup + `cachy.jsonl` in `.gitignore`), and `README.md` — leaving `nbformat` as `litlib`'s sole runtime dependency.
+
 ---
 
 ## Tips for Driving Development Inside SolveIt
