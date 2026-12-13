@@ -37,9 +37,11 @@ git push upstream feat/litlib-export
 
 ---
 
-## Codebase Map (`src/litlib/`)
+## Codebase Map (`src/litlib/` & `LITLIB_SPEC.md`)
 
-Everything currently lives in 7 small, dependency-layered modules (~4,972 lines total):
+> **Read [`LITLIB_SPEC.md`](./LITLIB_SPEC.md) first** — it captures every `$` syntax rule, on-disk schema, CLI command, `&litlib_*` AI tool, and module I/O contract in ~2k tokens. Only open raw `src/litlib/<mod>.py` files *inside* an unfolded `$` frame when actively editing that module.
+
+Everything currently lives in 7 small, dependency-layered modules:
 
 | Module | Lines | Depends On | Key Entry Points & What to Look At |
 |---|---:|---|---|
@@ -75,29 +77,30 @@ Start here! You already have half the machinery in `resolver.py` (`iter_notebook
    - If `--out` is a fresh directory (or missing `pyproject.toml`), scaffold a minimal `pyproject.toml` + `src/<pkg>/__init__.py`.
 4. **First smoke test:** Create a tiny 3-notebook `notebooks/toy/` library via normal `$` calls (`$toy.scale`, `$toy.normalize`, and `RunningStats = $toy.RunningStats()` calling `$toy.scale` inside a method!), run `litlib export toy --out /tmp/toy_pkg`, and `pip install /tmp/toy_pkg && python -c "import toy; ..."` with **no `litlib` import at runtime**.
 
-### Milestone 2 — Self-Host `litlib` Bottom-Up
-Rewrite `litlib` as notebooks under `notebooks/litlib/` in strict **leaf-to-root dependency order** so every module can be tested against `tests/test_litlib.py` immediately:
+### Milestone 2 — Auto-Synced Spec & Docs (`litlib docs`) *(High Near-Term Priority)*
+Eliminate manual spec/doc drift early — make `litlib` generate and verify its own concise agent spec & human docs straight from notebooks:
+- **`litlib docs <namespace> --out <dir>`** (and `--spec <file.md>` / `--check`):
+  - Pull each notebook's 1-line Markdown summary note, signature + type annotations (`extract_notebook_signature`), exported classes/docstrings, and cross-notebook `$` call graph.
+  - Emit a **maximally concise agent-ready Markdown spec** (auto-updating `LITLIB_SPEC.md`'s module/API reference section, plus a `--check` CI gate so code and docs never drift!).
+  - Emit clean `nbdev`-style static docs using `notebooks/<namespace>/_index.ipynb` (if present) as the landing page (`index.md` / `index.html`) — zero `00_`/`01_` numbering needed!
+
+### Milestone 3 — Self-Host `litlib` Bottom-Up
+Rewrite `litlib` as notebooks under `notebooks/litlib/` in strict **leaf-to-root dependency order** so every module can be tested against `tests/test_litlib.py` immediately (and auto-documented via Milestone 2!):
 1. `config` *(101 lines — zero internal deps; easiest first win!)*
 2. `transform` *(696 lines — pure functions, zero internal deps; great test of `$` helper composition)*
-3. `resolver` *(712 lines — depends on `transform`)*
-4. `index` *(463 lines — depends on `resolver`, `transform`)*
-5. `cli` *(499 lines — depends on `config`, `resolver`, `index`)*
-6. `runtime` *(2,304 lines — good chance to split cleanly into `bridge`, `typing`, `completer`, `frames`, `extract`!)*
-7. `__init__` *(197 lines — extension loader)*
+3. `resolver` *(depends on `transform`)*
+4. `index` *(depends on `resolver`, `transform`)*
+5. `cli` *(depends on `config`, `resolver`, `index`)*
+6. `runtime` *(good chance to split cleanly into `bridge`, `typing`, `completer`, `frames`, `extract`!)*
+7. `__init__` *(extension loader)*
 
 **Bootstrap safety rule:** Never overwrite the live editable `src/litlib/` driving your SolveIt kernel without testing first! Export to `./stage1_out`, run `PYTHONPATH=./stage1_out/src pytest tests/test_litlib.py -q`, and only copy/export into `./src/litlib/` on a clean git commit once Stage-1 passes all tests.
 
-### Milestone 3 — `litlib publish <namespace>`
-Builds directly on `litlib export`:
-- Runs `litlib export` + `pytest` gate.
+### Milestone 4 — `litlib publish <namespace>`
+Builds directly on `litlib export` + `litlib docs`:
+- Runs `litlib export` + `litlib docs --check` + `pytest` gate.
 - Optional `--create-repo` (`gh repo create`) to initialize/push a standalone GitHub repo.
 - Optional `--pypi` to scaffold `.github/workflows/ci.yml` + `.github/workflows/publish.yml` (OIDC Trusted Publishing) and print the 5 PyPI Pending Publisher fields.
-
-### Milestone 4 — `litlib docs <namespace> --out <dir>`
-Generate clean `nbdev`-style static docs directly from `notebooks/<namespace>/`:
-- Use `notebooks/<namespace>/_index.ipynb` (if present) as the natural docs landing page (`index.html` / `index.md`) — zero `00_`/`01_` numbering needed!
-- Pull Markdown notes, signatures + type annotations (`extract_notebook_signature`), exported code/docstrings, and cross-notebook `$` call links.
-- Emit clean static Markdown (MkDocs / Quarto / GitHub Pages ready) or zero-dependency static HTML.
 
 ### Cleanup Notes for MVP2
 - **Remove `pycachy` default/dependency:** `pycachy` only caches in-kernel Python LLM SDK calls, not SolveIt UI Prompt cells. Drop `pycachy` from `pyproject.toml`, `config.py`, `cli.py` (`CRAFT.ipynb` setup + `cachy.jsonl` in `.gitignore`), and `README.md` — leaving `nbformat` as `litlib`'s sole runtime dependency.

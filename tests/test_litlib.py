@@ -2066,6 +2066,49 @@ def test_move_notebooks_token_safe_and_live_dialog(tmp_path: Path) -> None:
     assert any(h.call_name == "vec.scale" for h in hits.hits)
 
 
+def test_craft_and_spec_stay_in_sync() -> None:
+    """Guard against drift: CLI subcommands, `&litlib_*` AI tools, and modules stay synced in CRAFT + LITLIB_SPEC."""
+    import argparse
+
+    from litlib.cli import build_craft_notebook, build_parser
+
+    # 1. Inspect every registered CLI subcommand from `build_parser()`
+    parser = build_parser()
+    subcommands: set[str] = set()
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            subcommands.update(action.choices.keys())
+    assert subcommands
+
+    # 2. Inspect every `litlib_*` tool injected by `load_ipython_extension`
+    ip = MockIPython()
+    load_ipython_extension(ip)
+    ai_tools = {k for k in ip.user_ns if k.startswith("litlib_") and callable(ip.user_ns[k])}
+    unload_ipython_extension(ip)
+    assert ai_tools
+
+    # 3. Verify `CRAFT.ipynb` managed guide documents every CLI subcommand + AI tool & stays compact
+    craft_nb = build_craft_notebook(LitlibConfig())
+    guide = next(c.source for c in craft_nb.cells if c.cell_type == "markdown")
+    assert len(guide) <= 4000, f"CRAFT.ipynb guide grew too large ({len(guide)} chars); keep user context lean!"
+    for cmd in subcommands:
+        assert f"litlib {cmd}" in guide, f"CLI subcommand `litlib {cmd}` missing from CRAFT.ipynb guide"
+    for tool in ai_tools:
+        assert f"&{tool}" in guide, f"AI tool `&{tool}` missing from CRAFT.ipynb guide"
+
+    # 4. If `LITLIB_SPEC.md` is present at repo root, verify CLI subcommands, AI tools, and src/litlib/*.py modules
+    repo_root = Path(__file__).resolve().parent.parent
+    spec_path = repo_root / "LITLIB_SPEC.md"
+    if spec_path.is_file():
+        spec = spec_path.read_text(encoding="utf-8")
+        for cmd in subcommands:
+            assert f"litlib {cmd}" in spec, f"CLI subcommand `litlib {cmd}` missing from LITLIB_SPEC.md"
+        for tool in ai_tools:
+            assert f"&{tool}" in spec, f"AI tool `&{tool}` missing from LITLIB_SPEC.md"
+        for mod_py in sorted((repo_root / "src" / "litlib").glob("*.py")):
+            assert f"`{mod_py.name}`" in spec, f"Module `{mod_py.name}` missing from LITLIB_SPEC.md"
+
+
 
 
 
