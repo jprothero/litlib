@@ -271,47 +271,78 @@ class DialogHelperBridge:
             return
         await self._acall("browser", self._KEY_TRACKER_JS, wait=False)
 
-    async def show_standalone_signature_pill(self, signature_label: str) -> None:
-        """Show a subtle, dismissible floating signature pill when a sub-notebook is opened standalone in SolveIt."""
+    async def show_standalone_signature_pill(self, signature_label: str, *, dialog_path: str = "") -> None:
+        """Show a subtle, dismissible signature badge in SolveIt's top bar when a sub-notebook is opened standalone."""
         if not hasattr(self._dh, "browser") or not signature_label:
             return
+        title_hint = str(Path(dialog_path).with_suffix("").as_posix()) if dialog_path else ""
         js = (
             "(() => {\n"
             + self._KEY_TRACKER_JS
             + r"""
         const text = %s;
+        const titleHint = %s;
+        function findTitleRect() {
+            if (!titleHint) return null;
+            const candidates = document.querySelectorAll("header *, nav *, a, span, div, h1, h2, h3, h4");
+            for (const el of candidates) {
+                if (el.children.length > 0) continue;
+                const t = (el.textContent || "").trim();
+                if (t === titleHint || t === titleHint + ".ipynb" || t.endsWith("/" + titleHint)) {
+                    const r = el.getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0 && r.top >= 0 && r.top < 72) return r;
+                }
+            }
+            return null;
+        }
+        function isDarkUi() {
+            const bg = getComputedStyle(document.body).backgroundColor || "";
+            const m = bg.match(/\d+/g);
+            if (m && m.length >= 3) {
+                const lum = 0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2];
+                return lum < 128;
+            }
+            return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        }
         function mountPill() {
             if (!document.body) { requestAnimationFrame(mountPill); return; }
+            const dark = isDarkUi();
+            const r = findTitleRect();
             let pill = document.getElementById("litlib-sig-pill");
             if (!pill) {
                 pill = document.createElement("div");
                 pill.id = "litlib-sig-pill";
-                pill.style.cssText = [
-                    "position:fixed", "right:20px", "bottom:72px", "z-index:2147483647",
-                    "display:inline-flex", "align-items:center", "gap:8px",
-                    "padding:6px 12px", "border-radius:999px",
-                    "background:rgba(30,27,75,0.94)", "color:#eef2ff",
-                    "border:1px solid rgba(165,180,252,0.5)",
-                    "box-shadow:0 4px 16px rgba(0,0,0,0.28)",
-                    "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
-                    "font-size:12px", "line-height:1.2", "pointer-events:auto",
-                ].join(";");
                 document.body.appendChild(pill);
             }
+            const posCss = r
+                ? `top:${Math.max(6, Math.round(r.top + (r.height - 26) / 2))}px;left:${Math.round(r.right + 14)}px;`
+                : "top:10px;left:50%%;transform:translateX(-50%%);";
+            const themeCss = dark
+                ? "background:rgba(30,27,75,0.92);color:#eef2ff;border:1px solid rgba(165,180,252,0.45);"
+                : "background:#eef2ff;color:#312e81;border:1px solid #c7d2fe;";
+            pill.style.cssText = [
+                "position:fixed", posCss, "z-index:2147483647",
+                "display:inline-flex", "align-items:center", "gap:6px",
+                "max-width:36vw", "padding:3px 10px", "border-radius:999px",
+                themeCss, "box-shadow:0 1px 4px rgba(0,0,0,0.08)",
+                "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
+                "font-size:12px", "line-height:1.3", "pointer-events:auto",
+            ].join(";");
             pill.textContent = "";
             const span = document.createElement("span");
             span.textContent = text;
+            span.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
             const close = document.createElement("button");
             close.textContent = "\u00d7";
             close.title = "Dismiss";
-            close.style.cssText = "background:none;border:none;color:#c7d2fe;cursor:pointer;font-size:14px;padding:0 2px;line-height:1;";
+            close.style.cssText = `background:none;border:none;color:${dark ? "#c7d2fe" : "#6366f1"};cursor:pointer;font-size:14px;padding:0 1px;line-height:1;`;
             close.onclick = () => pill.remove();
             pill.append(span, close);
         }
         mountPill();
         })();
         """
-            % json.dumps(signature_label)
+            % (json.dumps(signature_label), json.dumps(title_hint))
         )
         await self._acall("browser", js, wait=False)
 
