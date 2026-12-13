@@ -294,6 +294,10 @@ def test_transform_calls_edits_search_inputs_return_and_safety() -> None:
     assert p_comment is not None and p_magic is not None and p_cell is not None
     assert p_comment.signature_str() == p_magic.signature_str() == p_cell.signature_str() == "(x: int, y: float = 1.5)"
     assert parse_return_line("%return --collapse result -> int").on_return == "collapse"  # type: ignore[union-attr]
+    pr_tail = parse_return_line("%return n * 2 --collapse")
+    assert pr_tail is not None and pr_tail.expr == "n * 2" and pr_tail.on_return == "collapse"
+    pr_tail_t = parse_return_line("%return n * 2 -> int --collapse")
+    assert pr_tail_t is not None and pr_tail_t.expr == "n * 2" and pr_tail_t.return_type == "int" and pr_tail_t.on_return == "collapse"
 
 
 # ---------------------------------------------------------------------------

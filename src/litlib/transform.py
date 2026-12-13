@@ -199,8 +199,19 @@ def parse_inputs_cell(source: str) -> ParsedInputs | None:
     return None
 
 
+def _pop_trailing_return_flag(text: str) -> tuple[str, str | None]:
+    """Strip a trailing `--collapse` / `--keep` / `--delete` flag (preceded by whitespace or at start)."""
+    s = text.rstrip()
+    for flag, mode in (("--delete", "delete"), ("--collapse", "collapse"), ("--keep", "collapse")):
+        if s == flag:
+            return "", mode
+        if s.endswith(flag) and s[-len(flag) - 1] in (" ", "\t"):
+            return s[: -len(flag)].rstrip(), mode
+    return text, None
+
+
 def parse_return_line(line: str) -> ParsedReturn | None:
-    """Parse `%return [--collapse|--delete] <expr> [-> <type>]`."""
+    """Parse `%return [--collapse|--delete] <expr> [-> <type>] [--collapse|--delete]`."""
     m = _MAGIC_RETURN.match(line)
     if not m:
         return None
@@ -215,6 +226,10 @@ def parse_return_line(line: str) -> ParsedReturn | None:
         else:
             break
         rest = tail.strip()
+    # Optional trailing flag at the very end (`%return n * 2 -> int --collapse` or `%return n * 2 --collapse`)
+    rest, tail_flag = _pop_trailing_return_flag(rest)
+    if tail_flag:
+        on_ret = tail_flag
     # Optional trailing `-> Type` annotation (outside quotes/brackets)
     ret_type: str | None = None
     depth = 0
@@ -236,6 +251,9 @@ def parse_return_line(line: str) -> ParsedReturn | None:
     if arrow_idx != -1:
         ret_type = rest[arrow_idx + 2 :].strip() or None
         rest = rest[:arrow_idx].strip()
+        rest, mid_flag = _pop_trailing_return_flag(rest)
+        if mid_flag:
+            on_ret = mid_flag
     return ParsedReturn(expr=rest or "None", return_type=ret_type, on_return=on_ret)
 
 
