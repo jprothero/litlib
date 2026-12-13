@@ -272,14 +272,22 @@ class DialogHelperBridge:
             return
         await self._acall("browser", self._KEY_TRACKER_JS, wait=False)
 
-    async def show_standalone_signature_pill(self, signature_label: str, *, dialog_path: str = "") -> None:
-        """Show a subtle, dismissible signature badge in SolveIt's top bar when a sub-notebook is opened standalone."""
+    async def show_standalone_signature_pill(
+        self,
+        signature_label: str,
+        *,
+        dialog_path: str = "",
+        only_if_missing: bool = False,
+    ) -> None:
+        """Show a subtle signature badge in SolveIt's top bar when a sub-notebook is opened standalone."""
         if not hasattr(self._dh, "browser") or not signature_label:
             return
         title_hint = str(Path(dialog_path).with_suffix("").as_posix()) if dialog_path else ""
+        guard_js = 'if (document.getElementById("litlib-sig-pill")) return;\n' if only_if_missing else ""
         js = (
             "(() => {\n"
             + self._KEY_TRACKER_JS
+            + guard_js
             + r"""
         const text = %s;
         const titleHint = %s;
@@ -667,6 +675,7 @@ class LitlibRuntime:
         self._post_run_registered: bool = False
         self._pause_exc_registered: bool = False
         self._post_task: Any = None
+        self._standalone_sig_label: str | None = None
         # One-shot return memo for auto-replayed caller cells (`(caller_msgid, call_name) -> return_value`)
         # so replaying `%return $!step2()` or `a = $!step1()\nb = $step2(a)` returns the just-emitted value without looping.
         self._replay_return_values: dict[tuple[str, str], Any] = {}
@@ -698,6 +707,14 @@ class LitlibRuntime:
             self._post_run_registered = True
 
     def _on_post_run_cell(self, _result: Any = None) -> None:
+        if self._standalone_sig_label and self.dh.available and not self._pending_post_run:
+            sig_lbl = self._standalone_sig_label
+            dlg_path = self._current_dialog_path() or ""
+            self._pending_post_run.append(
+                lambda s=sig_lbl, d=dlg_path: self.dh.show_standalone_signature_pill(
+                    s, dialog_path=d, only_if_missing=True
+                )
+            )
         if not self._pending_post_run:
             return
         try:
