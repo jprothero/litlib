@@ -524,6 +524,7 @@ class ActiveFrame:
     caller_msgid: str | None
     header_msgid: str | None
     assign_target: str | None
+    footer_msgid: str | None = None
     inserted_msgids: list[str] = field(default_factory=list)
     saved_ns: dict[str, Any] = field(default_factory=dict)
     inputs_bound: dict[str, Any] = field(default_factory=dict)
@@ -540,6 +541,7 @@ class ActiveFrame:
             "nb_path": str(self.nb_path),
             "caller_msgid": self.caller_msgid,
             "header_msgid": self.header_msgid,
+            "footer_msgid": self.footer_msgid,
             "assign_target": self.assign_target,
             "inserted_msgids": list(self.inserted_msgids),
             "inputs_spec": self.inputs_spec,
@@ -1191,7 +1193,9 @@ class LitlibRuntime:
 
         inserted: list[str] = []
         header_msgid: str | None = None
+        footer_msgid: str | None = None
         focus_msgid: str | None = None
+        footer_text = f"#### ↩ end `${call_name}`"
         if self.dh.available:
             status_tag = f"error: {error_summary}" if error_summary else ("editing" if is_edit else "new")
             sig_disp = f"({inputs_spec})" if inputs_spec else "()"
@@ -1250,11 +1254,20 @@ class LitlibRuntime:
                         if first_body_mid is None and not is_in_cell:
                             first_body_mid = mid
                     anchor = mid
+                footer_msgid = await self.dh.add_msg(
+                    footer_text,
+                    msg_type="note",
+                    msgid=anchor,
+                    position="after",
+                    skipped=1,
+                    meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": call_name},
+                )
+                inserted.append(footer_msgid)
                 focus_msgid = first_body_mid or first_code_mid or header_msgid
             else:
                 # Fresh minimal scaffold:
-                # - `inputs_style="meta"` (default): 3 cells [header, body, %return] (inputs stored in notebook metadata)
-                # - `inputs_style="comment"|"magic"`: 4 cells [header, inputs, body, %return]
+                # - `inputs_style="meta"` (default): 4 cells [header, body, %return, footer] (inputs stored in metadata)
+                # - `inputs_style="comment"|"magic"`: 5 cells [header, inputs, body, %return, footer]
                 # Always insert blank `body` LAST so SolveIt's own last-added selection lands naturally on `body`!
                 after_anchor = header_msgid
                 if self.config.inputs_style in ("comment", "magic"):
@@ -1267,6 +1280,14 @@ class LitlibRuntime:
                     )
                     inserted.append(inputs_mid)
                     after_anchor = inputs_mid
+                footer_msgid = await self.dh.add_msg(
+                    footer_text,
+                    msg_type="note",
+                    msgid=after_anchor,
+                    position="after",
+                    skipped=1,
+                    meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": call_name},
+                )
                 ret_mid = await self.dh.add_msg(
                     "%return ",
                     msg_type="code",
@@ -1281,7 +1302,7 @@ class LitlibRuntime:
                     position="after",
                     meta={"litlib_frame": fid, "litlib_role": "body"},
                 )
-                inserted.extend([body_mid, ret_mid])
+                inserted.extend([body_mid, ret_mid, footer_msgid])
                 focus_msgid = body_mid
 
         frame = ActiveFrame(
@@ -1290,6 +1311,7 @@ class LitlibRuntime:
             nb_path=nb_path,
             caller_msgid=caller_msgid,
             header_msgid=header_msgid,
+            footer_msgid=footer_msgid,
             assign_target=eff_assign,
             inserted_msgids=inserted,
             saved_ns=saved_ns,
@@ -1385,8 +1407,17 @@ class LitlibRuntime:
 
         frame_msgs = all_msgs[start_idx : end_idx + 1]
         all_ids = [str(m.get("id") or "") for m in frame_msgs if m.get("id")]
-        # Save everything strictly after the header banner (keeping full literate notes, prompts, code, outputs!)
-        to_save = frame_msgs[1:]
+        # Always include the closing bookend footer in `all_ids` (for delete/collapse cleanup),
+        # while excluding both header and footer bookends from `to_save`!
+        if frame.footer_msgid and frame.footer_msgid not in all_ids:
+            all_ids.append(frame.footer_msgid)
+        bookend_ids = {frame.header_msgid, frame.footer_msgid}
+        to_save = [
+            m
+            for m in frame_msgs
+            if str(m.get("id") or "") not in bookend_ids
+            and (m.get("meta") or {}).get("litlib_role") not in ("header", "footer")
+        ]
         return to_save, all_ids
 
     async def _aschedule_post_run(self, fn: Any) -> None:

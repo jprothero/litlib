@@ -426,16 +426,17 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     with pytest.raises(NameError):
         ip.run_cell("parent_secret + 1")
 
-    # Unfolded cells (default `inputs_style="meta"`): 3 clean cells — header note + blank body + `%return `
-    assert len(dh.msgs) == 3 + 3
-    header_m, body_m, ret_m = dh.msgs[3:6]
+    # Unfolded cells (default `inputs_style="meta"`): 4 clean cells — header + blank body + `%return ` + closing bookend
+    assert len(dh.msgs) == 3 + 4
+    header_m, body_m, ret_m, footer_m = dh.msgs[3:7]
     assert header_m["msg_type"] == "note" and "$clean_pos(raw)" in header_m["content"]
     assert body_m["content"] == "" and ret_m["content"] == "%return "
-    # Focus JS waits for the last inserted cell (`%return`) and aligns the caller `$` cell to the top
+    assert footer_m["msg_type"] == "note" and "↩ end `$clean_pos`" in footer_m["content"]
+    # Focus JS waits for the last inserted cell (closing bookend) and aligns the caller `$` cell to the top
     assert dh.browser_scripts
     focus_js = dh.browser_scripts[-1]
     assert f'"{body_m["id"]}"' in focus_js
-    assert f'"{ret_m["id"]}"' in focus_js
+    assert f'"{footer_m["id"]}"' in focus_js
     assert f'"{m_call}"' in focus_js and 'block: "start"' in focus_js
     assert "const recordFrameKey = true;" in focus_js
 
@@ -455,18 +456,20 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     assert ip.user_ns["cleaned"] == [1, 3]
     assert "out" not in ip.user_ns  # child temp var did NOT leak to parent!
 
-    # `on_return="collapse"` folded header & skipped all builder cells
-    assert dh.msgs[-2]["id"] == ret_m["id"]
+    # `on_return="collapse"` folded header & skipped all builder cells (including closing bookend!)
+    assert dh.msgs[-3]["id"] == ret_m["id"]
+    assert dh.msgs[-2]["id"] == footer_m["id"]
     assert dh.msgs[-1]["content"].startswith("#### ↳ Call")
     assert dh.msgs[2]["id"] == m_call and not dh.msgs[2]["skipped"]
     assert dh.read_msg(id=header_m["id"])["heading_collapsed"] == 1  # type: ignore[index]
     assert dh.read_msg(id=header_m["id"])["skipped"] == 1  # type: ignore[index]
     assert dh.read_msg(id=m_prompt)["i_collapsed"] == 1 and dh.read_msg(id=m_prompt)["skipped"] == 1  # type: ignore[index]
 
-    # Saved `.ipynb` kept full literate history (including prompt!) and compiled `$clean_pos` works directly!
+    # Saved `.ipynb` kept full literate history (including prompt!) and NEVER saved the header/footer bookends!
     saved_nb = read_notebook(tmp_path / "notebooks" / "clean_pos.ipynb")
     saved_msgs = notebook_to_messages(saved_nb)
     assert any(m["msg_type"] == "prompt" for m in saved_msgs)
+    assert not any("↩ end" in m["content"] for m in saved_msgs)
     assert ip.run_cell("$clean_pos([10, -5, 20])") == [10, 20]
 
     # 2. Now test `$!clean_pos` edit + `%return --delete` (with a trailing cell to verify focus advances past caller!)
@@ -479,7 +482,7 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     assert any(m["msg_type"] == "prompt" for m in dh.msgs[before_count + 1 : -1])
 
     edit_frame_id = rt._frame_stack[-1].frame_id
-    last_ret = dh.msgs[-2]  # `%return` cell sits right before `m_after`
+    last_ret = dh.msgs[-3]  # `[..., %return, footer, m_after]`
     dh.update_msg(last_ret["id"], content="%return --delete [x * 10 for x in raw if x > 0]")
     dh.current_id = last_ret["id"]
     ip.run_cell("%return --delete [x * 10 for x in raw if x > 0]")
@@ -545,20 +548,20 @@ def test_revert_full_slice_and_crash_recovery(tmp_path: Path) -> None:
     ip.run_cell("$step_x(val)")
 
     assert dh.read_msg(id=m_above)["skipped"] == 0  # type: ignore[index]
-    assert len(dh.msgs) == 2 + 3  # caller + above + [header, body, %return]
+    assert len(dh.msgs) == 2 + 4  # caller + above + [header, body, %return, footer]
 
-    # 1. Running `%revert` from the middle `body` cell (ABOVE `%return`) must delete ALL frame cells including `%return`!
+    # 1. Running `%revert` from the middle `body` cell (ABOVE `%return`) must delete ALL frame cells including `%return` & footer!
     body_m = dh.msgs[3]
     dh.update_msg(body_m["id"], content="%revert")
     dh.current_id = body_m["id"]
     ip.run_cell("%revert")
     assert len(rt._frame_stack) == 0
-    assert len(dh.msgs) == 2  # header, body (%revert), AND %return ALL removed!
+    assert len(dh.msgs) == 2  # header, body (%revert), %return, AND footer ALL removed!
 
     # 2. Simulate kernel restart (wipe in-memory stack!) -> `%revert` recovers cleanly from disk checkpoint!
     dh.current_id = m_call
     ip.run_cell("$step_x(val)")
-    assert len(dh.msgs) == 5
+    assert len(dh.msgs) == 6
     rt._frame_stack.clear()
     ip.run_cell("%revert")
     assert len(dh.msgs) == 2  # builder cells removed cleanly
@@ -654,9 +657,9 @@ def test_async_dialoghelper_bridge_unwraps_via_run_sync(tmp_path: Path) -> None:
     inner.current_id = m_call
     ip.run_cell("y = $double(x)")
     assert ip.user_ns["x"] == 21
-    assert len(inner.msgs) == 4  # caller + [header, body, %return] (meta inputs!)
+    assert len(inner.msgs) == 5  # caller + [header, body, %return, footer] (meta inputs!)
 
-    ret_m = inner.msgs[-1]
+    ret_m = inner.msgs[-2]
     inner.update_msg(ret_m["id"], content="%return x * 2")
     inner.current_id = ret_m["id"]
     assert ip.run_cell("%return x * 2") == 42
@@ -682,13 +685,14 @@ def test_default_delete_body_focus_and_multi_dollar_pause_auto_resume(tmp_path: 
     assert rt._frame_stack[0].call_name == "step1"
     assert rt._frame_stack[0].replay_caller is True
 
-    # Visual order is [caller, header, body, %return] (3 builder cells with meta inputs!),
+    # Visual order is [caller, header, body, %return, footer] (4 builder cells with meta inputs!),
     # AND `body` was added LAST + focused in edit mode!
-    assert len(dh.msgs) == 4
-    header_m, body_m, ret_m = dh.msgs[1], dh.msgs[2], dh.msgs[3]
+    assert len(dh.msgs) == 5
+    header_m, body_m, ret_m, footer_m = dh.msgs[1], dh.msgs[2], dh.msgs[3], dh.msgs[4]
     assert "$step1(x)" in header_m["content"]
     assert body_m["content"] == ""
     assert ret_m["content"] == "%return "
+    assert "↩ end `$step1`" in footer_m["content"]
     assert dh.last_added_id == body_m["id"]
     assert dh.browser_scripts and json.dumps(body_m["id"]) in dh.browser_scripts[-1]
     assert "const wantEdit = true;" in dh.browser_scripts[-1]
@@ -704,7 +708,7 @@ def test_default_delete_body_focus_and_multi_dollar_pause_auto_resume(tmp_path: 
     assert rt._frame_stack[0].call_name == "step2"
     assert ip.user_ns["a"] == 15
 
-    ret2 = dh.msgs[-1]
+    ret2 = dh.msgs[-2]
     dh.update_msg(ret2["id"], content="%return a * 2")
     dh.current_id = ret2["id"]
     assert ip.run_cell("%return a * 2") == 30
@@ -756,7 +760,7 @@ def test_nested_return_explicit_edit_chains_back_to_parent(tmp_path: Path) -> No
     assert rt._frame_stack[0].replay_caller is False
 
     # 2. Inside `step1`, execute `%return $!step2()` -> unfolds `step2` with `direct_parent_return=True`
-    step1_ret_m = dh.msgs[-1]
+    step1_ret_m = dh.msgs[-2]
     dh.current_id = step1_ret_m["id"]
     ip.run_cell(step1_ret_m["content"])
     assert len(rt._frame_stack) == 2
@@ -764,7 +768,7 @@ def test_nested_return_explicit_edit_chains_back_to_parent(tmp_path: Path) -> No
     assert rt._frame_stack[-1].direct_parent_return is True
 
     # 3. Inside `step2`, execute `%return $!step3()` -> unfolds `step3` with `direct_parent_return=True`
-    step2_ret_m = dh.msgs[-1]
+    step2_ret_m = [m for m in dh.msgs if m["content"] == "%return $!step3()"][0]
     dh.current_id = step2_ret_m["id"]
     ip.run_cell(step2_ret_m["content"])
     assert len(rt._frame_stack) == 3
@@ -772,7 +776,7 @@ def test_nested_return_explicit_edit_chains_back_to_parent(tmp_path: Path) -> No
     assert rt._frame_stack[-1].direct_parent_return is True
 
     # 4. Edit `step3` to return `42` and run `%return 42` -> directly unwinds step3 -> step2 -> step1 in ONE shot!
-    step3_ret_m = dh.msgs[-1]
+    step3_ret_m = [m for m in dh.msgs if m["content"] == "%return 10"][0]
     dh.update_msg(step3_ret_m["id"], content="%return 42")
     dh.current_id = step3_ret_m["id"]
     assert ip.run_cell("%return 42") == 42
@@ -808,7 +812,7 @@ def test_edit_updates_mismatched_inputs_and_preserves_matching_defaults(tmp_path
     dh.current_id = m1
     ip.run_cell("$!step_a()")
     assert dh.msgs[2]["content"] == "# inputs:"
-    ret1 = dh.msgs[-1]
+    ret1 = dh.msgs[-2]
     dh.current_id = ret1["id"]
     assert ip.run_cell("%return 99") == 99
     # Now plain `$step_a()` works with 0 args without TypeError!
@@ -827,7 +831,7 @@ def test_edit_updates_mismatched_inputs_and_preserves_matching_defaults(tmp_path
     m2 = dh.add_msg("$!step_def(5)", msg_type="code")
     dh.current_id = m2
     ip.run_cell("$!step_def(5)")
-    assert dh.msgs[-2]["content"] == "# inputs: a: int, b: int = 10"
+    assert dh.msgs[-3]["content"] == "# inputs: a: int, b: int = 10"
     assert ip.user_ns["a"] == 5 and ip.user_ns["b"] == 10
     ip.run_cell("%revert")
 
@@ -1112,7 +1116,7 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     header_m = dh.msgs[1]
     assert "$scale(xs, factor=2)" in header_m["content"]
 
-    ret_m = dh.msgs[-1]
+    ret_m = dh.msgs[-2]
     dh.update_msg(ret_m["id"], content="%return [x * factor for x in xs]")
     dh.current_id = ret_m["id"]
     ip.run_cell("%return [x * factor for x in xs]")
@@ -1127,7 +1131,7 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     m_var = dh.add_msg("v = $scale_var(xs, factor=f)", msg_type="code")
     dh.current_id = m_var
     ip.run_cell("v = $scale_var(xs, factor=f)")
-    assert "$scale_var(xs, factor)" in dh.msgs[-3]["content"]
+    assert "$scale_var(xs, factor)" in dh.msgs[-4]["content"]
     ip.run_cell("%revert")
 
     # 3. Preserves exact call order (never silently reorders kwargs!)
@@ -1152,7 +1156,7 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     m_add_kw = dh.add_msg("$!scale(xs, x=1)", msg_type="code")
     dh.current_id = m_add_kw
     ip.run_cell("$!scale(xs, x=1)")
-    assert "$scale(xs, x=1)" in dh.msgs[-3]["content"]
+    assert "$scale(xs, x=1)" in dh.msgs[-4]["content"]
     ip.run_cell("%revert")
 
     # `$!fn(xs, factor=2)` upgrades `(xs, factor)` -> `(xs, factor=2)` when `factor` had no default,
@@ -1164,15 +1168,15 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     m_up = dh.add_msg("$!no_dflt(xs, factor=2)", msg_type="code")
     dh.current_id = m_up
     ip.run_cell("$!no_dflt(xs, factor=2)")
-    assert "$no_dflt(xs, factor=2)" in dh.msgs[-2]["content"]
-    dh.current_id = dh.msgs[-1]["id"]
+    assert "$no_dflt(xs, factor=2)" in dh.msgs[-3]["content"]
+    dh.current_id = dh.msgs[-2]["id"]
     ip.run_cell("%return [x * factor for x in xs]")
     assert ip.run_cell("$no_dflt([1, 2])") == [2, 4]
 
     m_dbg = dh.add_msg("$!no_dflt(xs, factor=10)", msg_type="code")
     dh.current_id = m_dbg
     ip.run_cell("$!no_dflt(xs, factor=10)")
-    assert "$no_dflt(xs, factor=2)" in dh.msgs[-2]["content"]
+    assert "$no_dflt(xs, factor=2)" in dh.msgs[-3]["content"]
     assert ip.user_ns["factor"] == 10
     ip.run_cell("%revert")
 
@@ -1208,7 +1212,7 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     m_edit = dh.add_msg("$!combo(xs, 3, extra)", msg_type="code")
     dh.current_id = m_edit
     ip.run_cell("$!combo(xs, 3, extra)")
-    unfolded_in = dh.msgs[-2]["content"]
+    unfolded_in = dh.msgs[-3]["content"]
     assert unfolded_in == "# inputs: xs: list[float], factor: float, extra\nscaled = [x * factor for x in xs]"
     ip.run_cell("%revert")
 
@@ -1224,7 +1228,7 @@ def test_return_type_checking_in_frame_and_compiled(tmp_path: Path) -> None:
     dh.current_id = m_call
     ip.run_cell("res = $checked_fn(n)")
     assert len(rt._frame_stack) == 1
-    ret_m = dh.msgs[-1]
+    ret_m = dh.msgs[-2]
 
     dh.update_msg(ret_m["id"], content="%return 'oops' -> int")
     dh.current_id = ret_m["id"]
@@ -1275,7 +1279,7 @@ def test_multiline_setup_no_replay_and_async_multi_dollar_replay(tmp_path: Path)
     ip.run_cell(src)
     assert len(rt._frame_stack) == 1
     assert rt._frame_stack[0].replay_caller is False
-    ret_m = dh.msgs[-1]
+    ret_m = dh.msgs[-2]
     dh.update_msg(ret_m["id"], content="%return [x * factor for x in xs]")
     dh.current_id = ret_m["id"]
     ip.run_cell("%return [x * factor for x in xs]")
@@ -1289,7 +1293,7 @@ def test_multiline_setup_no_replay_and_async_multi_dollar_replay(tmp_path: Path)
     ip.run_cell(src_edit)
     assert len(rt._frame_stack) == 1
     assert rt._frame_stack[0].replay_caller is False
-    ret_m2 = dh.msgs[-1]
+    ret_m2 = dh.msgs[-2]
     dh.current_id = ret_m2["id"]
     ip.run_cell("%return [x * factor for x in xs]")
     assert ip.user_ns["scaled"] == [2, 4, 6]
@@ -1323,7 +1327,7 @@ def test_multiline_setup_no_replay_and_async_multi_dollar_replay(tmp_path: Path)
         await run_cell_async(multi)
         assert len(rt._frame_stack) == 1 and rt._frame_stack[0].call_name == "qa.double"
 
-        ret1 = dh.msgs[-1]
+        ret1 = dh.msgs[-2]
         dh.update_msg(ret1["id"], content="%return n * 2")
         dh.current_id = ret1["id"]
         await run_cell_async("%return n * 2")
@@ -1333,7 +1337,7 @@ def test_multiline_setup_no_replay_and_async_multi_dollar_replay(tmp_path: Path)
         assert len(rt._frame_stack) == 1 and rt._frame_stack[0].call_name == "qa.add_ten"
         assert ip.user_ns["s1"] == 10
 
-        ret2 = dh.msgs[-1]
+        ret2 = dh.msgs[-2]
         dh.update_msg(ret2["id"], content="%return s1 + 10")
         dh.current_id = ret2["id"]
         await run_cell_async("%return s1 + 10")
@@ -1349,14 +1353,14 @@ def test_multiline_setup_no_replay_and_async_multi_dollar_replay(tmp_path: Path)
         await run_cell_async(multi_edit)
         assert len(rt._frame_stack) == 1 and rt._frame_stack[0].call_name == "qa.double"
 
-        ret_e1 = dh.msgs[-1]
+        ret_e1 = dh.msgs[-2]
         dh.update_msg(ret_e1["id"], content="%return n * 3")
         dh.current_id = ret_e1["id"]
         await run_cell_async("%return n * 3")
         assert len(rt._frame_stack) == 1 and rt._frame_stack[0].call_name == "qa.add_ten"
         assert ip.user_ns["s1"] == 15
 
-        ret_e2 = dh.msgs[-1]
+        ret_e2 = dh.msgs[-2]
         dh.update_msg(ret_e2["id"], content="%return s1 + 100")
         dh.current_id = ret_e2["id"]
         await run_cell_async("%return s1 + 100")
@@ -1402,7 +1406,7 @@ def test_named_arguments_matrix_create_call_and_edit(tmp_path: Path) -> None:
         m = dh.add_msg(good_call, msg_type="code")
         dh.current_id = m
         ip.run_cell(good_call)
-        assert expected_sig in dh.msgs[-3]["content"], f"{good_call} -> {dh.msgs[-3]['content']}"
+        assert expected_sig in dh.msgs[-4]["content"], f"{good_call} -> {dh.msgs[-4]['content']}"
         ip.run_cell("%revert")
         assert len(rt._frame_stack) == 0
 
@@ -1419,7 +1423,7 @@ def test_named_arguments_matrix_create_call_and_edit(tmp_path: Path) -> None:
     m_e1 = dh.add_msg("$!existing_fn([5, 6], 4)", msg_type="code")
     dh.current_id = m_e1
     ip.run_cell("$!existing_fn([5, 6], 4)")
-    assert "$existing_fn(xs, factor=2)" in dh.msgs[-2]["content"]
+    assert "$existing_fn(xs, factor=2)" in dh.msgs[-3]["content"]
     assert ip.user_ns["xs"] == [5, 6] and ip.user_ns["factor"] == 4
     ip.run_cell("%revert")
 
@@ -1438,7 +1442,7 @@ def test_named_arguments_matrix_create_call_and_edit(tmp_path: Path) -> None:
         m = dh.add_msg(good_add, msg_type="code")
         dh.current_id = m
         ip.run_cell(good_add)
-        assert expected_sig in dh.msgs[-2]["content"], f"{good_add} -> {dh.msgs[-2]['content']}"
+        assert expected_sig in dh.msgs[-3]["content"], f"{good_add} -> {dh.msgs[-3]['content']}"
         ip.run_cell("%revert")
 
     # 4. Shrinking arity with a positional literal on an existing position reuses the existing param name (`xs`)
@@ -1449,7 +1453,7 @@ def test_named_arguments_matrix_create_call_and_edit(tmp_path: Path) -> None:
     m_sh = dh.add_msg("$!shrink_fn([7, 8])", msg_type="code")
     dh.current_id = m_sh
     ip.run_cell("$!shrink_fn([7, 8])")
-    assert "$shrink_fn(xs)" in dh.msgs[-2]["content"]
+    assert "$shrink_fn(xs)" in dh.msgs[-3]["content"]
     assert ip.user_ns["xs"] == [7, 8]
     ip.run_cell("%revert")
 
