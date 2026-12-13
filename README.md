@@ -45,7 +45,7 @@ Build on what SolveIt already does well while removing the usual notebook fricti
 - **Strict scope isolation:** Sub-notebooks cannot silently read parent globals or leak temporary variables back out, catching missing imports and hidden-state bugs as you write them.
 - **Composable library (`nbdev`-style):** Each helper lives as a git-clean `.ipynb` under `notebooks/` with its notes, AI prompts, and tests colocated. Toggle SolveIt's **Export** flag (`#| export`) on core cells to compile only the implementation while keeping checks and explorations beside it.
 - **Keep dialogs readable:** Split logic into modular `$folder.name(...)` helpers top-down as you go — or ask SolveIt's AI to refactor existing cells with `&litlib_extract` — instead of refactoring giant notebooks later.
-- **Lightweight contracts & instant debugging:** Inferred signatures and literal keyword defaults (`$scale(xs, factor=2)`), optional runtime input/return type checks (`%return out -> float`), and automatic inline unfold with live inputs bound whenever a function body raises an error.
+- **Lightweight contracts & instant debugging:** Inferred signatures and literal defaults (`$scale(xs, factor=2)`), optional inline type annotations (`$scale(xs: list[float], factor: float = 2.0) -> list[float]`) checked at runtime, and automatic inline unfold with live inputs bound whenever a function body raises an error.
 - **Built-in discovery & opinionated defaults:** Folder-as-namespace (`notebooks/stats/zscore.ipynb` ↔ `$stats.zscore`), intent search (`$"..."`, `$stats."..."`, `Ctrl+Space`, `&litlib_search`), cleanup (`litlib archive`, `litlib clean`), and `%autoreload 2` + `pycachy` wired safely via `CRAFT.ipynb`.
 
 ---
@@ -81,9 +81,8 @@ Open any SolveIt dialog in that directory. `litlib init` merges 2 tagged cells i
 <summary><strong>Under the hood, CLI &amp; configuration</strong></summary>
 
 ### Signatures, Named Arguments & Type Checks
-- **Zero-boilerplate inputs:** Parameter signatures are inferred from your call and stored in notebook metadata. When creating a helper or adding parameters via `$!`, positional arguments must be named variables/attributes (not bare literals) or keyword arguments (`factor=2` infers a literal default; `factor=f` stays required).
-- **Explicit overrides:** Add `# inputs: xs: list[float], factor: float = 2.0` on line 1 anytime for explicit annotations or defaults.
-- **Runtime contracts:** Bad call-site arguments or input-type mismatches raise a clean `TypeError` (with a `$!` edit tip) *without* unfolding. Return-type violations on `%return expr -> T` raise `TypeError` and keep the frame open; violations during compiled calls auto-unfold inline for debugging.
+- **Zero-boilerplate inputs & inline types:** Signatures and literal defaults are inferred from your call (`$scale(xs, factor=2)`), or annotated directly at the call site (`$scale(xs: list[float], factor: float = 2.0) -> list[float]`). When creating a helper or adding parameters via `$!`, positional arguments must be named variables/attributes (not bare literals) or keyword arguments (`factor=2` infers a literal default; `factor=f` stays required).
+- **Contract checks (`$` vs `$!`):** On normal `$` calls, bad arguments, input-type mismatches, or diverging call-site annotations raise a clean `TypeError` (with a `$!` tip) *without* unfolding; return-type violations during compiled calls auto-unfold inline. On `$!` edits, inline annotations (or editing `# inputs:` / `%return ... -> T`) update the contract and are strictly validated on `%return` (keeping the frame open on typos or mismatches).
 
 ### Multi-`$` Cells & Nested Edits
 - **Multiple `$` calls in one cell** (e.g. `a = $step1(x); b = $step2(a)` or `$step2($step1(x))`): pauses cleanly on the first unfold and automatically resumes into the next `$` call on `%return`.
