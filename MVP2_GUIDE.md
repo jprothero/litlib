@@ -108,7 +108,7 @@ Builds directly on `litlib export` + `litlib docs`:
 ---
 
 ## Tips for Driving Development Inside SolveIt
-- **Work in `notebooks/litlib/_dev.ipynb`:** This `_`-prefixed dev workbench sits right inside `notebooks/litlib/`, so bare calls like `$export(...)`, `$config(...)`, or `$transform(...)` resolve directly into `notebooks/litlib/*.ipynb`, while the leading `_` keeps `_dev.ipynb` excluded from `$` search and `.py` code export. Reserve `notebooks/litlib/_index.ipynb` as a clean docs landing page for Milestone 4 (`litlib docs`).
+- **Work in `notebooks/litlib/_dev.ipynb`:** This `_`-prefixed dev workbench sits right inside `notebooks/litlib/`, so explicit relative calls like `$.export(...)`, `$.config(...)`, or `$.sub.helper(...)` resolve directly under `notebooks/litlib/` (while `$toy.scale(...)` always resolves from `notebooks/` root), and the leading `_` keeps `_dev.ipynb` excluded from `$` search and `.py` code export. Reserve `notebooks/litlib/_index.ipynb` as a clean docs landing page for Milestone 2 (`litlib docs`).
 - **Keep context lean via ephemeral `$`-frame prompting:** Do helper-specific AI prompts *inside* an unfolded `$helper(...)` frame (`#### ↳` ... `#### ↰ end`). While open, the AI sees `_dev.ipynb`'s full project context; as soon as you run `%return`, those working prompts and tool outputs fold cleanly out of `_dev.ipynb`, keeping per-turn token cost low without losing project context.
 - **Use an editable install (`pip install -e .`)** so `%autoreload 2` picks up `src/litlib/*.py` edits immediately.
 - **Keep throwaway scratch dialogs `_`-prefixed** (e.g. `notebooks/_scratch/`) so they never pollute `$` search or `litlib export`.

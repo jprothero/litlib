@@ -49,11 +49,11 @@ _SKIP_DIRS = frozenset(
 _EXPORT_DIRECTIVE = re.compile(r"^[ \t]*#\|?[ \t]*export(?:s|i)?\b")
 _FUTURE_OR_STAR_IMPORT = re.compile(r"^[ \t]*from[ \t]+(?:__future__[ \t]+import\b|\S+[ \t]+import[ \t]+\*)")
 ARCHIVE_DIRNAME = "_archive"
-COMPILER_VERSION = 3
+COMPILER_VERSION = 4
 
 
 def _extract_dollar_call_refs(text: str) -> list[str]:
-    """Return raw `$name` / `$!name` call references outside Python strings and `#` comments."""
+    """Return raw `$name`, `$.name`, `$!name`, `$!.name` call references outside Python strings and `#` comments."""
     if "$" not in text:
         return []
     refs: list[str] = []
@@ -74,13 +74,17 @@ def _extract_dollar_call_refs(text: str) -> list[str]:
         j = i + 1
         if j < n and text[j] == "!":
             j += 1
+        dot_start = j
+        while j < n and text[j] == ".":
+            j += 1
+        dots = text[dot_start:j]
         m = _DOTTED_NAME.match(text, j)
         if m:
             ws = m.end()
             while ws < n and text[ws] in (" ", "\t"):
                 ws += 1
             if ws < n and text[ws] == "(":
-                refs.append(m.group(0))
+                refs.append(dots + m.group(0))
                 i = ws + 1
                 continue
         i += 1
@@ -124,6 +128,56 @@ def call_name_from_path(nb_path: Path, root_dir: Path, notebooks_dir: str = "not
     return ".".join(rel.with_suffix("").parts)
 
 
+def _relative_base_dir(
+    n_dots: int,
+    root_dir: Path,
+    *,
+    notebooks_dir: str = "notebooks",
+    current_dialog: Path | str | None = None,
+) -> Path:
+    """Resolve leading dot count (`.` = current dir, `..` = parent dir) inside `<notebooks_dir>/`."""
+    nb_root = notebooks_root(root_dir, notebooks_dir)
+    base_dir = nb_root
+    if current_dialog:
+        cp = Path(current_dialog)
+        if not cp.is_absolute():
+            cp = (Path(root_dir).resolve() / cp).resolve()
+        else:
+            cp = cp.resolve()
+        try:
+            cp.relative_to(nb_root)
+            base_dir = cp.parent
+        except ValueError:
+            base_dir = nb_root
+    for _ in range(max(0, n_dots - 1)):
+        if base_dir == nb_root:
+            raise ValueError(f"Relative path with {'.' * n_dots!r} escapes above {notebooks_dir}/ root")
+        base_dir = base_dir.parent
+    return base_dir
+
+
+def resolve_relative_prefix(
+    prefix: str,
+    root_dir: Path | str,
+    *,
+    notebooks_dir: str = "notebooks",
+    current_dialog: Path | str | None = None,
+) -> str:
+    """Resolve an optional relative search/completion prefix (`.`, `..`, `.sub`) to a canonical dotted prefix."""
+    s = str(prefix or "").strip().lstrip("$!").strip()
+    if not s or not s.startswith("."):
+        return s.strip(".")
+    n_dots = len(s) - len(s.lstrip("."))
+    rest = normalize_call_name(s[n_dots:])
+    root = Path(root_dir).resolve()
+    nb_root = notebooks_root(root, notebooks_dir)
+    target_dir = _relative_base_dir(n_dots, root, notebooks_dir=notebooks_dir, current_dialog=current_dialog)
+    if rest:
+        target_dir = target_dir.joinpath(*rest.split("."))
+    rel = target_dir.resolve().relative_to(nb_root)
+    return ".".join(rel.parts)
+
+
 def resolve_notebook_path(
     raw_name: str,
     root_dir: Path,
@@ -131,48 +185,34 @@ def resolve_notebook_path(
     notebooks_dir: str = "notebooks",
     current_dialog: Path | str | None = None,
 ) -> tuple[Path, str]:
-    """Resolve `$name` / `$A.B` to `(absolute_path, canonical_call_name)`.
+    """Resolve `$name` / `$A.B` / `$.name` / `$.sub.B` / `$..name` to `(absolute_path, canonical_call_name)`.
 
     Rules:
-    - Explicit dotted `$A.B` -> `<notebooks_dir>/A/B.ipynb`.
-    - Bare `$B` -> if `current_dialog` is inside `<notebooks_dir>`, checks its folder first,
-      then `<notebooks_dir>/B.ipynb`. When creating a new bare `$B`, places it alongside
-      `current_dialog` if inside `<notebooks_dir>`, else at `<notebooks_dir>/B.ipynb`.
+    - Non-relative (`$foo`, `$A.B`) -> ALWAYS resolves from `<notebooks_dir>/` root.
+    - Explicit relative (`$.foo`, `$.sub.foo`, `$..foo`) -> resolves relative to `current_dialog`'s folder
+      inside `<notebooks_dir>/` (or `<notebooks_dir>/` root if outside `<notebooks_dir>/`).
     """
-    clean = normalize_call_name(raw_name)
-    if not clean:
+    s = str(raw_name or "").strip().lstrip("$!").strip().replace("\\", "/")
+    if not s:
         raise ValueError(f"Invalid notebook call name: {raw_name!r}")
     nb_root = notebooks_root(root_dir, notebooks_dir)
+
+    if s.startswith("."):
+        n_dots = len(s) - len(s.lstrip("."))
+        rest = normalize_call_name(s[n_dots:])
+        if not rest:
+            raise ValueError(f"Invalid relative notebook call name: {raw_name!r}")
+        base_dir = _relative_base_dir(n_dots, root_dir, notebooks_dir=notebooks_dir, current_dialog=current_dialog)
+        parts = rest.split(".")
+        target = base_dir.joinpath(*parts[:-1], f"{parts[-1]}.ipynb").resolve()
+        return target, call_name_from_path(target, root_dir, notebooks_dir)
+
+    clean = normalize_call_name(s)
+    if not clean:
+        raise ValueError(f"Invalid notebook call name: {raw_name!r}")
     parts = clean.split(".")
-
-    if len(parts) > 1:
-        target = nb_root.joinpath(*parts[:-1], f"{parts[-1]}.ipynb")
-        return target, clean
-
-    # Bare name: check current dialog's subfolder inside `notebooks/` first
-    curr_dir: Path | None = None
-    if current_dialog:
-        cp = Path(current_dialog)
-        if not cp.is_absolute():
-            cp = (Path(root_dir).resolve() / cp).resolve()
-        try:
-            cp.relative_to(nb_root)
-            curr_dir = cp.parent
-        except ValueError:
-            curr_dir = None
-
-    if curr_dir is not None and curr_dir != nb_root:
-        local_cand = curr_dir / f"{parts[0]}.ipynb"
-        if local_cand.is_file():
-            return local_cand, call_name_from_path(local_cand, root_dir, notebooks_dir)
-        root_cand = nb_root / f"{parts[0]}.ipynb"
-        if root_cand.is_file():
-            return root_cand, parts[0]
-        # Neither exists yet -> create flat inside current dialog's folder
-        return local_cand, call_name_from_path(local_cand, root_dir, notebooks_dir)
-
-    target = nb_root / f"{parts[0]}.ipynb"
-    return target, parts[0]
+    target = nb_root.joinpath(*parts[:-1], f"{parts[-1]}.ipynb").resolve()
+    return target, clean
 
 
 def iter_notebooks(root_dir: Path, notebooks_dir: str = "notebooks") -> list[Path]:
@@ -612,6 +652,11 @@ def compile_notebook(
     body_blocks: list[str] = []
     forbidden_names: set[str] = {p.name for p in (parsed_in.params if parsed_in else ())}
 
+    def _resolve_for_compile(raw_ref: str) -> str:
+        if raw_ref.startswith("."):
+            return resolve_notebook_path(raw_ref, root_dir, notebooks_dir=notebooks_dir, current_dialog=nb_path)[1]
+        return raw_ref
+
     for idx, c in code_cells:
         is_in = idx == inputs_idx
         is_ret = idx == return_idx
@@ -642,7 +687,7 @@ def compile_notebook(
             # Rewrite `%return expr` into native Python `return (expr)`
             ret = parse_return_line(ln)
             if ret is not None:
-                expr_rw = transform_source(ret.expr, strip_edit=True).strip()
+                expr_rw = transform_source(ret.expr, strip_edit=True, resolve_name=_resolve_for_compile).strip()
                 indent = ln[: len(ln) - len(ln.lstrip())]
                 cleaned.append(f"{indent}return ({expr_rw})")
                 continue
@@ -651,7 +696,7 @@ def compile_notebook(
         block_raw = "\n".join(cleaned).strip()
         if not block_raw:
             continue
-        block_rw = transform_source(block_raw, strip_edit=True)
+        block_rw = transform_source(block_raw, strip_edit=True, resolve_name=_resolve_for_compile)
         futs, hoists, b_stmts, newly_bound = _split_hoistable_block(block_rw, forbidden_names)
         future_imports.extend(futs)
         if hoists:
@@ -954,29 +999,14 @@ def rewrite_call_refs(
     *,
     notebooks_dir: str = "notebooks",
     current_dialog: Path | str | None = None,
+    new_dialog_path: Path | str | None = None,
     prefix_map: dict[str, str] | None = None,
 ) -> str:
-    """Token-safely rewrite `$` / `$!` calls and `$prefix."query"` searches outside strings/comments."""
+    """Token-safely rewrite `$` / `$!` / `$.` calls and `$prefix."query"` searches outside strings/comments."""
     if (not rename_map and not prefix_map) or "$" not in text:
         return text
     root = Path(root_dir).resolve()
-    nb_root = notebooks_root(root, notebooks_dir)
-
-    # Precompute current folder dotted prefix (if `current_dialog` is inside `notebooks/`)
-    # so bare calls still match `rename_map` even after the moved file is no longer at its old path.
-    cur_pkg_prefix: str | None = None
-    if current_dialog is not None:
-        cp = Path(current_dialog)
-        if not cp.is_absolute():
-            cp = (root / cp).resolve()
-        else:
-            cp = cp.resolve()
-        try:
-            rel_parent = cp.parent.relative_to(nb_root)
-            if rel_parent.parts:
-                cur_pkg_prefix = ".".join(rel_parent.parts)
-        except ValueError:
-            cur_pkg_prefix = None
+    dest_dialog = new_dialog_path if new_dialog_path is not None else current_dialog
 
     out: list[str] = []
     i = 0
@@ -1000,7 +1030,7 @@ def rewrite_call_refs(
             continue
 
         j = i + 1
-        # Bare search `$"..."` — skip string literal intact
+        # Bare root search `$"..."` — skip string literal intact
         if j < n and text[j] in ("'", '"'):
             end_s = _skip_string(text, j)
             out.append(text[i:end_s])
@@ -1012,47 +1042,76 @@ def rewrite_call_refs(
             is_edit = True
             j += 1
 
+        dot_start = j
+        while j < n and text[j] == ".":
+            j += 1
+        dots = text[dot_start:j]
+
+        # Relative folder search `$."..."` / `$.."..."` — stays relative to its dialog
+        if not is_edit and dots and j < n and text[j] in ("'", '"'):
+            end_s = _skip_string(text, j)
+            out.append(text[i:end_s])
+            i = end_s
+            continue
+
         m = _DOTTED_NAME.match(text, j)
         if not m:
             out.append(ch)
             i += 1
             continue
 
-        raw_ref = m.group(0)
+        raw_ref = dots + m.group(0)
         k = m.end()
 
-        # 1. Prefixed search: `$prefix."query"` or `$prefix.'query'`
+        # 1. Prefixed search: `$prefix."query"` (or relative `$.sub."query"`)
         if not is_edit and k + 1 < n and text[k] == "." and text[k + 1] in ("'", '"'):
             end_s = _skip_string(text, k + 1)
-            new_prefix = _rewrite_prefix_match(raw_ref, prefix_map) if prefix_map else None
-            if new_prefix:
-                out.append(f"${new_prefix}{text[k:end_s]}")
-            else:
-                out.append(text[i:end_s])
+            if not dots and prefix_map:
+                new_prefix = _rewrite_prefix_match(raw_ref, prefix_map)
+                if new_prefix:
+                    out.append(f"${new_prefix}{text[k:end_s]}")
+                    i = end_s
+                    continue
+            out.append(text[i:end_s])
             i = end_s
             continue
 
-        # 2. Call: `$name(...)` or `$!name(...)`
+        # 2. Call: `$name(...)`, `$.name(...)`, `$!name(...)`, `$!.name(...)`
         ws = k
         while ws < n and text[ws] in (" ", "\t"):
             ws += 1
         if ws < n and text[ws] == "(":
-            new_name: str | None = None
-            if "." not in raw_ref and cur_pkg_prefix:
-                local_key = f"{cur_pkg_prefix}.{raw_ref}"
-                if local_key in rename_map:
-                    new_name = rename_map[local_key]
-            if new_name is None:
+            try:
                 _, resolved_name = resolve_notebook_path(
                     raw_ref,
                     root,
                     notebooks_dir=notebooks_dir,
                     current_dialog=str(current_dialog) if current_dialog is not None else None,
                 )
-                new_name = rename_map.get(resolved_name)
-            if new_name:
+            except ValueError:
+                out.append(text[i : ws + 1])
+                i = ws + 1
+                continue
+            target_after = rename_map.get(resolved_name, resolved_name)
+            needs_rewrite = resolved_name in rename_map
+            if dots:
+                # For explicit relative calls (`$.foo`), keep relative if it STILL resolves to `target_after`
+                # from `dest_dialog` (e.g. moving a whole folder together), otherwise rewrite to `$target_after`!
+                still_matches = False
+                try:
+                    _, after_rel_name = resolve_notebook_path(
+                        raw_ref,
+                        root,
+                        notebooks_dir=notebooks_dir,
+                        current_dialog=str(dest_dialog) if dest_dialog is not None else None,
+                    )
+                    still_matches = after_rel_name == target_after
+                except ValueError:
+                    still_matches = False
+                needs_rewrite = not still_matches
+            if needs_rewrite:
                 dollar_prefix = "$!" if is_edit else "$"
-                out.append(f"{dollar_prefix}{new_name}{text[k : ws + 1]}")
+                out.append(f"{dollar_prefix}{target_after}{text[k : ws + 1]}")
             else:
                 out.append(text[i : ws + 1])
             i = ws + 1
@@ -1137,6 +1196,7 @@ def move_notebooks(
                 nb = read_notebook(nb_path)
             except Exception:
                 continue
+            final_path = path_map.get(nb_path.resolve(), nb_path.resolve())
             changed = False
             for cell in nb.cells:
                 if cell.cell_type != "code" or _cell_is_prompt(cell) or _cell_is_skipped(cell):
@@ -1148,13 +1208,13 @@ def move_notebooks(
                     root,
                     notebooks_dir=notebooks_dir,
                     current_dialog=nb_path,
+                    new_dialog_path=final_path,
                     prefix_map=prefix_map,
                 )
                 if new_text != src_text:
                     cell.source = new_text
                     changed = True
             if changed:
-                final_path = path_map.get(nb_path.resolve(), nb_path.resolve())
                 updated_callers.append(final_path.relative_to(nb_root).as_posix())
                 caller_updates.append((final_path, nb))
 

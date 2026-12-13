@@ -31,6 +31,7 @@ from litlib.resolver import (
     notebooks_root,
     read_notebook,
     resolve_notebook_path,
+    resolve_relative_prefix,
     write_notebook,
 )
 from litlib.transform import (
@@ -44,7 +45,7 @@ from litlib.transform import (
 )
 
 _IPYTHON_HISTORY_RE = re.compile(r"^(_i?\d*|__|___|In|Out)$")
-_COMPLETER_DOLLAR_RE = re.compile(r"\$!?([A-Za-z_][A-Za-z0-9_.]*)?$")
+_COMPLETER_DOLLAR_RE = re.compile(r"\$!?(\.+[A-Za-z0-9_.]*|[A-Za-z_][A-Za-z0-9_.]*)?$")
 
 
 def _is_ipython_internal_key(key: str) -> bool:
@@ -713,7 +714,7 @@ class LitlibRuntime:
             self._pause_exc_registered = True
 
     def complete_dollar(self, text_until_cursor: str) -> tuple[str, list[tuple[str, str]]] | None:
-        """Return `(matched_fragment, [(text, kind), ...])` for `$` / `$!` / `$ns.` Tab completion, or `None`."""
+        """Return `(matched_fragment, [(text, kind), ...])` for `$` / `$!` / `$ns.` / `$.` Tab completion, or `None`."""
         m = _COMPLETER_DOLLAR_RE.search(text_until_cursor)
         if not m:
             return None
@@ -722,10 +723,30 @@ class LitlibRuntime:
             self.index.refresh()
         except Exception:
             pass
-        if "." in typed:
+
+        prefix_ns: str | None = None
+        if typed.startswith("."):
+            last_dot = typed.rfind(".")
+            frag = typed[last_dot + 1 :]
+            raw_prefix = typed[:last_dot] if (last_dot > 0 and typed[last_dot - 1] != ".") else typed[: last_dot + 1]
+            try:
+                prefix_ns = resolve_relative_prefix(
+                    raw_prefix,
+                    self.root_dir,
+                    notebooks_dir=self.config.notebooks_dir,
+                    current_dialog=self._active_dialog_path(),
+                )
+            except ValueError:
+                return frag, []
+        elif "." in typed:
             prefix_ns, _, frag = typed.rpartition(".")
+        else:
+            frag = typed
+            prefix_ns = ""
+
+        seen: dict[str, str] = {}
+        if prefix_ns:
             dot_prefix = prefix_ns + "."
-            seen: dict[str, str] = {}
             for cname in self.index.entries:
                 if not cname.startswith(dot_prefix):
                     continue
@@ -736,8 +757,6 @@ class LitlibRuntime:
                 else:
                     seen[rest] = "function"
         else:
-            frag = typed
-            seen = {}
             for cname in self.index.entries:
                 if "." in cname:
                     seg = cname.split(".", 1)[0] + "."
@@ -875,6 +894,12 @@ class LitlibRuntime:
     def _current_dialog_path(self) -> str | None:
         return os.environ.get("JUPYGATE_KERNEL_PATH") or None
 
+    def _active_dialog_path(self) -> str | None:
+        """Active notebook path for explicit relative `$.` resolution (innermost unfolded frame, else current dialog)."""
+        if self._frame_stack:
+            return str(self._frame_stack[-1].nb_path)
+        return self._current_dialog_path()
+
     def standalone_signature_label(self) -> str | None:
         """If the current SolveIt dialog is a sub-notebook inside `<notebooks_dir>/`, return `$name(sig) -> T`."""
         dlg = self._current_dialog_path()
@@ -933,17 +958,29 @@ class LitlibRuntime:
             save_config(self.config, self.root_dir)
         return self.config.as_dict()
 
+    def _resolve_search_prefix(self, prefix: str) -> str:
+        if prefix and prefix.startswith("."):
+            return resolve_relative_prefix(
+                prefix,
+                self.root_dir,
+                notebooks_dir=self.config.notebooks_dir,
+                current_dialog=self._active_dialog_path(),
+            )
+        return prefix
+
     def search(self, query: str, *, prefix: str = "", top_k: int = 6) -> SearchResults:
+        eff_prefix = self._resolve_search_prefix(prefix)
         return self.index.search(
             query,
-            prefix=prefix,
+            prefix=eff_prefix,
             top_k=top_k,
             link_fn=self.dh.dialog_link if self.dh.available else None,
         )
 
     async def asearch(self, query: str, *, prefix: str = "", top_k: int = 6) -> SearchResults:
         """Top-level `$"query"`: like `search()`, but awaits each hit's `dialog_link` before rendering."""
-        res = self.index.search(query, prefix=prefix, top_k=top_k)
+        eff_prefix = self._resolve_search_prefix(prefix)
+        res = self.index.search(query, prefix=eff_prefix, top_k=top_k)
         if not self.dh.available or not res:
             return res
         links = {h.rel_path: await self.dh.adialog_link(h.rel_path) for h in res}
@@ -954,7 +991,7 @@ class LitlibRuntime:
             name,
             self.root_dir,
             notebooks_dir=self.config.notebooks_dir,
-            current_dialog=self._current_dialog_path(),
+            current_dialog=self._active_dialog_path(),
         )
 
     # ------------------------------------------------------------------
@@ -1434,7 +1471,7 @@ class LitlibRuntime:
             name,
             self.root_dir,
             notebooks_dir=self.config.notebooks_dir,
-            current_dialog=self._current_dialog_path(),
+            current_dialog=self._active_dialog_path(),
         )
 
         # 1. Explicit edit (`$!name(...)`) or missing notebook -> inline unfold
@@ -1526,7 +1563,7 @@ class LitlibRuntime:
                 name,
                 self.root_dir,
                 notebooks_dir=self.config.notebooks_dir,
-                current_dialog=self._current_dialog_path(),
+                current_dialog=self._active_dialog_path(),
             )
             curr_mid = await self.dh.current_msgid()
             if curr_mid and (curr_mid, resolved_name) in self._replay_return_values:
@@ -2237,7 +2274,7 @@ class LitlibRuntime:
             name,
             self.root_dir,
             notebooks_dir=self.config.notebooks_dir,
-            current_dialog=self._current_dialog_path(),
+            current_dialog=self._active_dialog_path(),
         )
         if nb_path.is_file() and not overwrite:
             raise FileExistsError(

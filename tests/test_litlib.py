@@ -309,9 +309,17 @@ def test_resolver_and_nbdev_exported_compiler(tmp_path: Path) -> None:
     p1, n1 = resolve_notebook_path("stats.zscore", tmp_path)
     assert n1 == "stats.zscore" and p1 == (tmp_path / "notebooks" / "stats" / "zscore.ipynb").resolve()
 
-    # Bare name from inside `notebooks/stats/driver.ipynb` creates sibling in `notebooks/stats/`
-    p2, n2 = resolve_notebook_path("mean", tmp_path, current_dialog="notebooks/stats/driver.ipynb")
+    # Bare name ALWAYS resolves from `notebooks/` root (uniform, location-independent!)
+    p_root, n_root = resolve_notebook_path("mean", tmp_path, current_dialog="notebooks/stats/driver.ipynb")
+    assert n_root == "mean" and p_root == (tmp_path / "notebooks" / "mean.ipynb").resolve()
+
+    # Explicit relative `$.mean` / `$.sub.fn` / `$..util` resolve relative to `current_dialog`'s folder
+    p2, n2 = resolve_notebook_path(".mean", tmp_path, current_dialog="notebooks/stats/driver.ipynb")
     assert n2 == "stats.mean" and p2 == (tmp_path / "notebooks" / "stats" / "mean.ipynb").resolve()
+    p3, n3 = resolve_notebook_path(".sub.fn", tmp_path, current_dialog="notebooks/stats/driver.ipynb")
+    assert n3 == "stats.sub.fn" and p3 == (tmp_path / "notebooks" / "stats" / "sub" / "fn.ipynb").resolve()
+    p4, n4 = resolve_notebook_path("..util", tmp_path, current_dialog="notebooks/stats/sub/driver.ipynb")
+    assert n4 == "stats.util" and p4 == (tmp_path / "notebooks" / "stats" / "util.ipynb").resolve()
 
     # Save a full literate notebook with notes, prompts, an exploratory/test cell, and `exported=1` core cell
     side_effect_marker = tmp_path / "should_not_run.txt"
@@ -1969,7 +1977,7 @@ def test_move_notebooks_token_safe_and_live_dialog(tmp_path: Path) -> None:
         messages_to_notebook(
             [
                 {"msg_type": "note", "content": "Normalize using sibling scale helper."},
-                {"msg_type": "code", "content": "s = $scale(xs, factor=1.0)\n%return [x / sum(s) for x in s]"},
+                {"msg_type": "code", "content": "s = $.scale(xs, factor=1.0)\n%return [x / sum(s) for x in s]"},
             ],
             inputs_spec="xs",
         ),
@@ -2016,8 +2024,9 @@ def test_move_notebooks_token_safe_and_live_dialog(tmp_path: Path) -> None:
     assert 'hits = $toy."scale"' in caller_src
     assert "%return $toy.normalize(xs)" in caller_src
 
+    # Moving the whole folder `_toy` -> `toy` preserves sibling relative `$.scale(...)`!
     norm_src = read_notebook(tmp_path / "notebooks" / "toy" / "normalize.ipynb").cells[1].source
-    assert "$toy.scale(xs, factor=1.0)" in norm_src
+    assert "$.scale(xs, factor=1.0)" in norm_src
 
     # 3. Token-safe `_find_live_callers`: string/comment mentions must NOT block archiving
     mention_only = tmp_path / "notebooks" / "notes_only.ipynb"
@@ -2107,6 +2116,98 @@ def test_craft_and_spec_stay_in_sync() -> None:
             assert f"&{tool}" in spec, f"AI tool `&{tool}` missing from LITLIB_SPEC.md"
         for mod_py in sorted((repo_root / "src" / "litlib").glob("*.py")):
             assert f"`{mod_py.name}`" in spec, f"Module `{mod_py.name}` missing from LITLIB_SPEC.md"
+
+
+def test_explicit_relative_dollar_syntax(tmp_path: Path) -> None:
+    """Explicit `$.` / `$..` / `$!.` relative calls, `$."q"` searches, `$.` completions, and compile-time binding."""
+    from litlib.resolver import move_notebooks, resolve_relative_prefix
+
+    # 1. Transform tests for relative calls, edits, and searches
+    assert "__litlib__.call('.scale', xs" in transform_source("$.scale(xs)")
+    assert "__litlib__.call('.sub.fn', xs" in transform_source("$.sub.fn(xs)")
+    assert "__litlib__.call('..util', xs" in transform_source("$..util(xs)")
+    rw_edit = transform_source("$!.scale(xs)")
+    assert "__litlib__.call('.scale', xs" in rw_edit and "_edit=True" in rw_edit
+    assert transform_source('$."linear"') == "__litlib__.search('linear', prefix='.')" or (
+        transform_source('$."linear"') == '__litlib__.search("linear", prefix=\'.\')'
+    )
+    assert transform_source('$.sub."deep"') == '__litlib__.search("deep", prefix=\'.sub\')'
+    assert transform_source('$.."top"') == '__litlib__.search("top", prefix=\'..\')'
+
+    # 2. Build `notebooks/toy/scale.ipynb`, `notebooks/toy/normalize.ipynb` (calling `$.scale`), and `notebooks/toy/sub/deep.ipynb`
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Scale numbers by factor."},
+                {"msg_type": "code", "content": "%return [x * factor for x in xs]"},
+            ],
+            inputs_spec="xs, factor=2.0",
+        ),
+        tmp_path / "notebooks" / "toy" / "scale.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Normalize via relative $.scale."},
+                {"msg_type": "code", "content": "s = $.scale(xs, factor=1.0)\n%return [x / sum(s) for x in s]"},
+            ],
+            inputs_spec="xs",
+        ),
+        tmp_path / "notebooks" / "toy" / "normalize.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Deep helper calling parent $..scale."},
+                {"msg_type": "code", "content": "%return $..scale(xs, factor=3.0)"},
+            ],
+            inputs_spec="xs",
+        ),
+        tmp_path / "notebooks" / "toy" / "sub" / "deep.ipynb",
+    )
+
+    # 3. Calling `$toy.normalize` and `$toy.sub.deep` from a DIFFERENT folder (`notebooks/litlib/_dev.ipynb`)
+    #    binds relative `$.scale` / `$..scale` to the defining notebook's own folder at compile time!
+    ip = MockIPython()
+    rt = load_ipython_extension(ip)
+    rt.root_dir = tmp_path
+    rt.index = NotebookIndex(tmp_path)
+    rt._current_dialog_path = lambda: str(tmp_path / "notebooks" / "litlib" / "_dev.ipynb")  # type: ignore[method-assign]
+
+    assert ip.run_cell("$toy.normalize([1.0, 3.0])") == [0.25, 0.75]
+    assert ip.run_cell("$toy.sub.deep([2.0, 4.0])") == [6.0, 12.0]
+
+    # 4. Relative autocomplete & search inside `notebooks/toy/_dev.ipynb` and `notebooks/toy/sub/_dev.ipynb`
+    rt._current_dialog_path = lambda: str(tmp_path / "notebooks" / "toy" / "_dev.ipynb")  # type: ignore[method-assign]
+    assert rt.complete_dollar("$.") == ("", [("normalize", "function"), ("scale", "function"), ("sub.", "module")])
+    assert rt.complete_dollar("$!.sc") == ("sc", [("scale", "function")])
+    assert rt.complete_dollar("$.sub.") == ("", [("deep", "function")])
+    assert rt.complete_dollar("$..") == ("", [("toy.", "module")])
+    assert rt.complete_dollar("$...") == ("", [])  # escapes above notebooks/ -> empty cleanly
+
+    write_notebook(
+        messages_to_notebook(
+            [{"msg_type": "note", "content": "Unrelated scale helper in other folder."}, {"msg_type": "code", "content": "%return xs"}],
+            inputs_spec="xs",
+        ),
+        tmp_path / "notebooks" / "other" / "scale_other.ipynb",
+    )
+
+    hits_cur = rt.search("scale", prefix=".")
+    assert hits_cur.hits and hits_cur.hits[0].call_name == "toy.scale"
+    assert all(h.call_name.startswith("toy.") for h in hits_cur.hits)
+    hits_sub = rt.search("deep", prefix=".sub")
+    assert [h.call_name for h in hits_sub.hits] == ["toy.sub.deep"]
+    with pytest.raises(ValueError, match="escapes above"):
+        resolve_relative_prefix("...", tmp_path, current_dialog=tmp_path / "notebooks" / "toy" / "_dev.ipynb")
+
+    # 5. Moving ONLY the caller (`toy.normalize` -> `other.normalize`) rewrites `$.scale` -> `$toy.scale`!
+    mv_res = move_notebooks(tmp_path, "toy.normalize", "other.normalize")
+    assert len(mv_res["moved"]) == 1
+    moved_norm = read_notebook(tmp_path / "notebooks" / "other" / "normalize.ipynb").cells[1].source
+    assert "$toy.scale(xs, factor=1.0)" in moved_norm
+
+    unload_ipython_extension(ip)
 
 
 

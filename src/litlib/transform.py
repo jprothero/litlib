@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 _IDENT_START = re.compile(r"[A-Za-z_]")
@@ -428,8 +429,14 @@ def _extract_call_arg_meta(args_src: str) -> tuple[tuple[str, ...], tuple[str, .
     return tuple(names), tuple(kw_literals)
 
 
-def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_edit: bool = False) -> str:
-    """Rewrite `$name(...)`, `$!name(...)`, `$"query"`, and `$prefix."query"` outside strings/comments."""
+def _rewrite_dollar_exprs(
+    code: str,
+    *,
+    assign_target: str | None = None,
+    strip_edit: bool = False,
+    resolve_name: Callable[[str], str] | None = None,
+) -> str:
+    """Rewrite `$name(...)`, `$.name(...)`, `$!name(...)`, `$"q"`, `$prefix."q"`, and `$."q"` outside strings/comments."""
     out: list[str] = []
     i = 0
     n = len(code)
@@ -454,7 +461,7 @@ def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_
 
         # Candidate `$` construct
         j = i + 1
-        # 1. Bare search: `$"query"` or `$'query'`
+        # 1. Bare root search: `$"query"` or `$'query'`
         if j < n and code[j] in ("'", '"'):
             end_s = _skip_string(code, j)
             q_literal = code[j:end_s]
@@ -462,21 +469,35 @@ def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_
             i = end_s
             continue
 
-        # 2. Optional `!` for edit mode: `$!foo(...)`
+        # 2. Optional `!` for edit mode: `$!foo(...)` or `$!.foo(...)`
         is_edit = False
         if j < n and code[j] == "!":
             is_edit = True
             j += 1
+
+        # 3. Optional leading dots for explicit relative paths: `$.foo(...)`, `$..foo(...)`, `$."query"`
+        dot_start = j
+        while j < n and code[j] == ".":
+            j += 1
+        dots = code[dot_start:j]
+
+        # 3a. Relative current/parent folder search: `$."query"` or `$.."query"`
+        if not is_edit and dots and j < n and code[j] in ("'", '"'):
+            end_s = _skip_string(code, j)
+            q_literal = code[j:end_s]
+            out.append(f"__litlib__.search({q_literal}, prefix={dots!r})")
+            i = end_s
+            continue
 
         m = _DOTTED_NAME.match(code, j)
         if not m:
             out.append(ch)
             i += 1
             continue
-        name = m.group(0)
+        name = dots + m.group(0)
         k = m.end()
 
-        # 3. Prefixed search: `$prefix."query"` or `$a.b."query"`
+        # 4. Prefixed search: `$prefix."query"`, `$a.b."query"`, or relative `$.sub."query"`
         if not is_edit and k + 1 < n and code[k] == "." and code[k + 1] in ("'", '"'):
             end_s = _skip_string(code, k + 1)
             q_literal = code[k + 1 : end_s]
@@ -484,7 +505,7 @@ def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_
             i = end_s
             continue
 
-        # 4. Call: `$name(...)` or `$!name(...)`
+        # 5. Call: `$name(...)`, `$.name(...)`, `$!name(...)`, or `$!.name(...)`
         ws = k
         while ws < n and code[ws] in (" ", "\t"):
             ws += 1
@@ -493,7 +514,9 @@ def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_
             if close_idx != -1:
                 inner_raw = code[ws + 1 : close_idx]
                 inner_clean, arg_types, kw_types = _strip_call_arg_annotations(inner_raw)
-                inner_rewritten = _rewrite_dollar_exprs(inner_clean, strip_edit=strip_edit).strip()
+                inner_rewritten = _rewrite_dollar_exprs(
+                    inner_clean, strip_edit=strip_edit, resolve_name=resolve_name
+                ).strip()
                 arg_names, kw_literals = _extract_call_arg_meta(inner_clean)
                 # Optional trailing `-> ReturnType` right after `$name(...)`
                 next_idx = close_idx + 1
@@ -522,7 +545,8 @@ def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_
                     extras.append(f"_kw_types={kw_types!r}")
                 if call_ret_type:
                     extras.append(f"_return_type={call_ret_type!r}")
-                call_parts = [repr(name)]
+                final_name = resolve_name(name) if resolve_name is not None else name
+                call_parts = [repr(final_name)]
                 if inner_rewritten:
                     call_parts.append(inner_rewritten)
                 call_parts.extend(extras)
@@ -556,7 +580,12 @@ def _rewrite_config_line(rest: str) -> str:
     return f"__litlib__.configure({', '.join(kwargs)})"
 
 
-def transform_source(source: str, *, strip_edit: bool = False) -> str:
+def transform_source(
+    source: str,
+    *,
+    strip_edit: bool = False,
+    resolve_name: Callable[[str], str] | None = None,
+) -> str:
     """Transform a SolveIt / IPython code cell into executable Python."""
     if not source:
         return source
@@ -595,7 +624,7 @@ def transform_source(source: str, *, strip_edit: bool = False) -> str:
         # `%return ...`
         ret = parse_return_line(body)
         if ret is not None:
-            expr_rw = _rewrite_dollar_exprs(ret.expr, strip_edit=strip_edit)
+            expr_rw = _rewrite_dollar_exprs(ret.expr, strip_edit=strip_edit, resolve_name=resolve_name)
             kwargs: list[str] = []
             if ret.on_return:
                 kwargs.append(f"on_return={ret.on_return!r}")
@@ -626,11 +655,13 @@ def transform_source(source: str, *, strip_edit: bool = False) -> str:
         if m_assign and not indent:
             target = m_assign.group("target")
             rhs = m_assign.group("rhs")
-            out_lines.append(f"{target} = {_rewrite_dollar_exprs(rhs, assign_target=target, strip_edit=strip_edit)}{nl}")
+            out_lines.append(
+                f"{target} = {_rewrite_dollar_exprs(rhs, assign_target=target, strip_edit=strip_edit, resolve_name=resolve_name)}{nl}"
+            )
             continue
 
         if "$" in body:
-            out_lines.append(_rewrite_dollar_exprs(body, strip_edit=strip_edit) + nl)
+            out_lines.append(_rewrite_dollar_exprs(body, strip_edit=strip_edit, resolve_name=resolve_name) + nl)
         else:
             out_lines.append(line)
 
