@@ -275,34 +275,44 @@ class DialogHelperBridge:
         """Show a subtle, dismissible floating signature pill when a sub-notebook is opened standalone in SolveIt."""
         if not hasattr(self._dh, "browser") or not signature_label:
             return
-        js = r"""
+        js = (
+            "(() => {\n"
+            + self._KEY_TRACKER_JS
+            + r"""
         const text = %s;
-        let pill = document.getElementById("litlib-sig-pill");
-        if (!pill) {
-            pill = document.createElement("div");
-            pill.id = "litlib-sig-pill";
-            pill.style.cssText = [
-                "position:fixed", "right:16px", "bottom:16px", "z-index:9999",
-                "display:inline-flex", "align-items:center", "gap:8px",
-                "padding:6px 11px", "border-radius:999px",
-                "background:rgba(30,27,75,0.92)", "color:#eef2ff",
-                "border:1px solid rgba(165,180,252,0.4)",
-                "box-shadow:0 4px 14px rgba(0,0,0,0.22)",
-                "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
-                "font-size:12px", "line-height:1.2",
-            ].join(";");
-            document.body.appendChild(pill);
+        function mountPill() {
+            if (!document.body) { requestAnimationFrame(mountPill); return; }
+            let pill = document.getElementById("litlib-sig-pill");
+            if (!pill) {
+                pill = document.createElement("div");
+                pill.id = "litlib-sig-pill";
+                pill.style.cssText = [
+                    "position:fixed", "right:20px", "bottom:72px", "z-index:2147483647",
+                    "display:inline-flex", "align-items:center", "gap:8px",
+                    "padding:6px 12px", "border-radius:999px",
+                    "background:rgba(30,27,75,0.94)", "color:#eef2ff",
+                    "border:1px solid rgba(165,180,252,0.5)",
+                    "box-shadow:0 4px 16px rgba(0,0,0,0.28)",
+                    "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
+                    "font-size:12px", "line-height:1.2", "pointer-events:auto",
+                ].join(";");
+                document.body.appendChild(pill);
+            }
+            pill.textContent = "";
+            const span = document.createElement("span");
+            span.textContent = text;
+            const close = document.createElement("button");
+            close.textContent = "\u00d7";
+            close.title = "Dismiss";
+            close.style.cssText = "background:none;border:none;color:#c7d2fe;cursor:pointer;font-size:14px;padding:0 2px;line-height:1;";
+            close.onclick = () => pill.remove();
+            pill.append(span, close);
         }
-        pill.textContent = "";
-        const span = document.createElement("span");
-        span.textContent = text;
-        const close = document.createElement("button");
-        close.textContent = "×";
-        close.title = "Dismiss";
-        close.style.cssText = "background:none;border:none;color:#c7d2fe;cursor:pointer;font-size:14px;padding:0 2px;line-height:1;";
-        close.onclick = () => pill.remove();
-        pill.append(span, close);
-        """ % json.dumps(signature_label)
+        mountPill();
+        })();
+        """
+            % json.dumps(signature_label)
+        )
         await self._acall("browser", js, wait=False)
 
     async def focus_cell(
