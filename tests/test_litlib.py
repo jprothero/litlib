@@ -1632,6 +1632,40 @@ def test_litlib_extract_atomic_refactor_and_rollback(tmp_path: Path) -> None:
     unload_ipython_extension(ip)
 
 
+def test_caller_output_preserved_on_replay_print_and_bare_expr(tmp_path: Path) -> None:
+    """Replayed `print(...)` after `$fn(...)` and bare `$fn(...)` expressions write their output to the caller cell."""
+    ip, dh, _rt = _setup_mock_solveit(tmp_path)
+
+    # 1. Multi-line caller with `print(...)` after `$pair(x)` -> stdout lands in caller cell's `output`!
+    ip.user_ns["x"] = 3
+    m_call = dh.add_msg('a, b = $pair(x)\nprint(f"pair={a},{b}")', msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell('a, b = $pair(x)\nprint(f"pair={a},{b}")')
+
+    ret_m = next(m for m in dh.msgs if m["content"].strip().startswith("%return"))
+    dh.update_msg(ret_m["id"], content="%return (x, x * 2)")
+    dh.current_id = ret_m["id"]
+    ip.run_cell("%return (x, x * 2)")
+
+    caller_after = dh.read_msgid(m_call)
+    assert caller_after is not None and caller_after.get("output") == "pair=3,6\n"
+    assert ip.user_ns["a"] == 3 and ip.user_ns["b"] == 6
+
+    # 2. Bare `$inc(x)` expression (no assignment) -> `repr(value)` lands in caller cell's `output`!
+    m_bare = dh.add_msg("$inc(x)", msg_type="code")
+    dh.current_id = m_bare
+    ip.run_cell("$inc(x)")
+    ret_m2 = next(m for m in dh.msgs if m["content"].strip().startswith("%return"))
+    dh.update_msg(ret_m2["id"], content="%return x + 1")
+    dh.current_id = ret_m2["id"]
+    ip.run_cell("%return x + 1")
+
+    bare_after = dh.read_msgid(m_bare)
+    assert bare_after is not None and bare_after.get("output") == "4"
+
+    unload_ipython_extension(ip)
+
+
 
 
 

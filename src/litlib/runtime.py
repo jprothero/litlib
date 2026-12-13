@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import html
 import inspect
+import io
 import json
 import math
 import os
@@ -1781,6 +1783,7 @@ class LitlibRuntime:
                         stack_before = len(self._frame_stack)
                         prev_override = self.dh._msgid_override
                         self.dh._msgid_override = frame.caller_msgid
+                        out_buf = io.StringIO()
                         try:
                             rewritten = "".join(ipython_input_transformer(caller_src.splitlines(keepends=True)))
                             code_obj = compile(
@@ -1789,9 +1792,10 @@ class LitlibRuntime:
                                 "exec",
                                 flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT,
                             )
-                            res = eval(code_obj, self.ip.user_ns, self.ip.user_ns)
-                            if inspect.iscoroutine(res):
-                                await res
+                            with contextlib.redirect_stdout(out_buf):
+                                res = eval(code_obj, self.ip.user_ns, self.ip.user_ns)
+                                if inspect.iscoroutine(res):
+                                    await res
                         except _LitlibPause:
                             pass
                         finally:
@@ -1800,10 +1804,16 @@ class LitlibRuntime:
                             # Whole multi-`$` cell completed cleanly: clear all memos for this caller cell!
                             for k in [k for k in self._replay_return_values if k[0] == frame.caller_msgid]:
                                 self._replay_return_values.pop(k, None)
+                            replayed_out = out_buf.getvalue()
+                            if replayed_out and frame.caller_msgid:
+                                await self.dh.update_msg(frame.caller_msgid, output=replayed_out)
                             await _focus_after_caller()
                         return
                     await self.dh.run_cells(frame.caller_msgid)
             elif frame.caller_msgid:
+                # For bare `$fn(...)` expressions (no assignment), display `repr(value)` in the caller's output.
+                if frame.assign_target is None and value is not None:
+                    await self.dh.update_msg(frame.caller_msgid, output=repr(value))
                 # Advance focus to the cell right after the completed `$` call (Shift+Enter flow),
                 # falling back to `caller_msgid` only if it is the last cell in the dialog.
                 await _focus_after_caller()
