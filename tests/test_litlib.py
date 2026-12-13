@@ -406,6 +406,8 @@ def test_bm25_subtoken_maxsim_search_and_prefix_filtering(tmp_path: Path) -> Non
     res_exact = idx.search("qa.outer")
     assert [h.call_name for h in res_exact] == ["qa.outer"]
     assert [h.call_name for h in idx.search("outer", prefix="qa")] == ["qa.outer"]
+    # Name prefix match (`out` -> `outer`) must outrank an exact local variable `out` in `clean_pos`!
+    assert idx.search("out", prefix="qa")[0].call_name == "qa.outer"
     # Unrelated query still returns 0 hits (no noise!)
     assert len(idx.search("completely unrelated query", prefix="qa")) == 0
 
