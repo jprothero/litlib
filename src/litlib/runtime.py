@@ -177,6 +177,7 @@ class _LitlibPendingUnfold(Exception):
         kw_literals: tuple[str, ...] = (),
         arg_types: tuple[str, ...] = (),
         kw_types: dict[str, str] | None = None,
+        return_type: str | None = None,
         tb: str = "",
     ) -> None:
         why = f" after {type(exc).__name__}: {exc}" if exc is not None else ""
@@ -185,6 +186,7 @@ class _LitlibPendingUnfold(Exception):
         self.is_edit, self.top, self.arg_names, self.kw_literals, self.tb = is_edit, top, arg_names, kw_literals, tb
         self.arg_types = arg_types
         self.kw_types = dict(kw_types) if kw_types else {}
+        self.return_type = return_type
 
 
 def _run_now(coro: Any) -> Any:
@@ -1300,12 +1302,14 @@ class LitlibRuntime:
         cls,
         call_name: str,
         compiled_inputs: ParsedInputs,
+        compiled_return_type: str | None,
         args: tuple[Any, ...],
         arg_types: tuple[str, ...],
         kw_types: dict[str, str],
+        call_return_type: str | None = None,
     ) -> None:
-        """On normal `$fn(x: T)` calls, assert call-site annotations match the existing function's signature."""
-        if not (any(arg_types) or kw_types):
+        """On normal `$fn(x: T) -> R` calls, assert call-site annotations match the existing function's signature."""
+        if not (any(arg_types) or kw_types or call_return_type):
             return
         by_name = {p.name: p for p in compiled_inputs.params}
         sig_str = compiled_inputs.signature_str()
@@ -1324,6 +1328,48 @@ class LitlibRuntime:
                     f"${call_name}{sig_str}: call-site annotation '{pname}: {call_ann}' does not match existing {existing_disp}\n"
                     f"Tip: run `$!{call_name}(...)` to update its input types inline."
                 )
+        if call_return_type and cls._normalize_type_str(call_return_type) != cls._normalize_type_str(compiled_return_type):
+            existing_disp = f"'-> {compiled_return_type}'" if compiled_return_type else "untyped return"
+            raise TypeError(
+                f"${call_name}{sig_str}: call-site return annotation '-> {call_return_type}' "
+                f"does not match existing {existing_disp}\n"
+                f"Tip: run `$!{call_name}(...) -> {call_return_type}` to update its return type inline."
+            )
+
+    @classmethod
+    def _validate_type_expr(
+        cls,
+        call_name: str,
+        ann_str: str,
+        label: str,
+        namespace: dict[str, Any] | None = None,
+    ) -> None:
+        """Strictly validate that `ann_str` resolves to a real Python type annotation (catches typos like `flo`)."""
+        eval_ns: dict[str, Any] = {"Any": Any}
+        if namespace:
+            eval_ns.update(namespace)
+        try:
+            resolved = eval(ann_str.strip(), eval_ns)
+        except Exception as exc:
+            raise TypeError(
+                f"${call_name}: invalid {label} type '{ann_str.strip()}' ({type(exc).__name__}: {exc})"
+            ) from None
+        if not cls._is_valid_type_annotation(resolved):
+            raise TypeError(
+                f"${call_name}: '{ann_str.strip()}' is not a valid {label} type annotation (got {type(resolved).__name__})"
+            )
+
+    @staticmethod
+    def _rewrite_return_cell_type(content: str, new_return_type: str) -> str:
+        """Update the trailing `-> ReturnType` on the last `%return` line inside a code cell."""
+        lines = content.splitlines()
+        for idx in range(len(lines) - 1, -1, -1):
+            pr = parse_return_line(lines[idx])
+            if pr is not None:
+                flag = f" --{pr.on_return}" if pr.on_return else ""
+                lines[idx] = f"%return{flag} {pr.expr} -> {new_return_type}"
+                return "\n".join(lines)
+        return content
 
     @classmethod
     def _validate_call_args(
@@ -1375,6 +1421,7 @@ class LitlibRuntime:
         _kw_literals: tuple[str, ...] = (),
         _arg_types: tuple[str, ...] = (),
         _kw_types: dict[str, str] | None = None,
+        _return_type: str | None = None,
         **kwargs: Any,
     ) -> Any:
         """Execute `$name(...)` via its compiled module; raise `_LitlibPendingUnfold` when it must unfold inline.
@@ -1401,6 +1448,7 @@ class LitlibRuntime:
                 kw_literals=_kw_literals,
                 arg_types=_arg_types,
                 kw_types=_kw_types,
+                return_type=_return_type,
             )
 
         # 2. Existing notebook -> compile, validate call-boundary args/types cleanly (no auto-unfold on bad call args!),
@@ -1421,11 +1469,14 @@ class LitlibRuntime:
                 kw_literals=_kw_literals,
                 arg_types=_arg_types,
                 kw_types=_kw_types,
+                return_type=_return_type,
                 tb=traceback.format_exc(),
             ) from exc
 
         self._validate_call_args(call_name, entry_fn, args, kwargs)
-        self._validate_call_site_annotations(call_name, compiled.inputs, args, _arg_types, _kw_types or {})
+        self._validate_call_site_annotations(
+            call_name, compiled.inputs, compiled.return_type, args, _arg_types, _kw_types or {}, _return_type
+        )
 
         self._call_depth += 1
         try:
@@ -1448,6 +1499,7 @@ class LitlibRuntime:
                 kw_literals=_kw_literals,
                 arg_types=_arg_types,
                 kw_types=_kw_types,
+                return_type=_return_type,
                 tb=traceback.format_exc(),
             ) from exc
         finally:
@@ -1463,6 +1515,7 @@ class LitlibRuntime:
         _kw_literals: tuple[str, ...] = (),
         _arg_types: tuple[str, ...] = (),
         _kw_types: dict[str, str] | None = None,
+        _return_type: str | None = None,
         **kwargs: Any,
     ) -> Any:
         """Top-level `$name(...)`: run `call()`, unfolding inline on the kernel's own loop when it must."""
@@ -1489,6 +1542,7 @@ class LitlibRuntime:
                 _kw_literals=_kw_literals,
                 _arg_types=_arg_types,
                 _kw_types=_kw_types,
+                _return_type=_return_type,
                 **kwargs,
             )
         except _LitlibPendingUnfold as p:
@@ -1503,6 +1557,7 @@ class LitlibRuntime:
                 kw_literals=p.kw_literals,
                 arg_types=p.arg_types,
                 kw_types=p.kw_types,
+                call_return_type=p.return_type,
                 is_edit=p.is_edit,
                 error_summary=err,
                 force_replay=not p.top,
@@ -1574,6 +1629,7 @@ class LitlibRuntime:
         kw_literals: tuple[str, ...] = (),
         arg_types: tuple[str, ...] = (),
         kw_types: dict[str, str] | None = None,
+        call_return_type: str | None = None,
         is_edit: bool,
         error_summary: str | None = None,
         force_replay: bool = False,
@@ -1581,7 +1637,9 @@ class LitlibRuntime:
         raw_call_name: str = "",
     ) -> _LitlibCard:
         existing_nb = read_notebook(nb_path) if is_edit and nb_path.is_file() else None
-        existing_inputs, _ = extract_notebook_signature(existing_nb) if existing_nb is not None else (None, None)
+        existing_inputs, existing_ret_type = (
+            extract_notebook_signature(existing_nb) if existing_nb is not None else (None, None)
+        )
         inputs_bound, inputs_spec, sig_changed = self._bind_arguments(
             args,
             kwargs,
@@ -1593,8 +1651,9 @@ class LitlibRuntime:
             explicit_edit=explicit_edit,
             call_name=call_name,
         )
-        # If inline call-site type annotations (`$fn(xs: list[float])` or `$!fn(xs: list[float])`) were supplied,
-        # validate those supplied annotations immediately BEFORE unfolding so typos (`xs: flo`) or value mismatches fail fast!
+        # If inline call-site type annotations (`$fn(xs: list[float]) -> list[float]`) were supplied,
+        # validate those supplied annotations immediately BEFORE unfolding so typos (`flo`) or value mismatches fail fast!
+        caller_ns = self.ip.user_ns if self.ip is not None else None
         if any(arg_types) or kw_types:
             parsed_all = parse_inputs_spec(inputs_spec, style="meta")
             supplied_names = set((kw_types or {}).keys())
@@ -1606,12 +1665,9 @@ class LitlibRuntime:
                 raw_spec=inputs_spec,
                 style="meta",
             )
-            self._validate_input_annotations(
-                call_name,
-                supplied_only,
-                inputs_bound,
-                self.ip.user_ns if self.ip is not None else None,
-            )
+            self._validate_input_annotations(call_name, supplied_only, inputs_bound, caller_ns)
+        if call_return_type:
+            self._validate_type_expr(call_name, call_return_type, "return", caller_ns)
 
         caller_msgid = await self.dh.current_msgid()
         caller_source: str | None = None
@@ -1637,7 +1693,10 @@ class LitlibRuntime:
         footer_text = f"#### ↰ end `${call_name}`"
         if self.dh.available:
             status_tag = f"error: {error_summary}" if error_summary else ("editing" if is_edit else "new")
+            eff_ret_disp = call_return_type or existing_ret_type
             sig_disp = f"({inputs_spec})" if inputs_spec else "()"
+            if eff_ret_disp:
+                sig_disp = f"{sig_disp} -> {eff_ret_disp}"
             eff_parsed_in = parse_inputs_spec(inputs_spec, style="meta")
             input_mismatches = self._detect_input_mismatches(
                 eff_parsed_in, inputs_bound, self.ip.user_ns if self.ip is not None else None
@@ -1691,7 +1750,17 @@ class LitlibRuntime:
                 first_code_mid: str | None = None
                 first_body_mid: str | None = None
                 updated_inputs = False
-                for cell_msg in existing_msgs:
+                # Find the last code cell containing `%return` so `$!fn(...) -> NewType` updates its `-> T` cleanly
+                last_ret_idx = -1
+                if explicit_edit and call_return_type:
+                    for i_m in range(len(existing_msgs) - 1, -1, -1):
+                        if existing_msgs[i_m]["msg_type"] == "code" and any(
+                            parse_return_line(ln) is not None
+                            for ln in str(existing_msgs[i_m]["content"]).splitlines()
+                        ):
+                            last_ret_idx = i_m
+                            break
+                for m_idx, cell_msg in enumerate(existing_msgs):
                     cell_content = cell_msg["content"]
                     is_in_cell = cell_msg["msg_type"] == "code" and parse_inputs_cell(cell_content) is not None
                     if is_in_cell and sig_changed and not updated_inputs:
@@ -1703,6 +1772,8 @@ class LitlibRuntime:
                             new_first = f"%inputs {inputs_spec}".strip() if first_ln.startswith("%inputs") else f"# inputs: {inputs_spec}".rstrip()
                             cell_content = "\n".join([new_first, *cell_lines[1:]]) if len(cell_lines) > 1 else new_first
                         updated_inputs = True
+                    if m_idx == last_ret_idx and call_return_type:
+                        cell_content = self._rewrite_return_cell_type(cell_content, call_return_type)
                     mid = await self.dh.add_msg(
                         cell_content,
                         msg_type=cell_msg["msg_type"],
@@ -1759,8 +1830,9 @@ class LitlibRuntime:
                     skipped=1,
                     meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": call_name},
                 )
+                ret_scaffold = f"%return  -> {call_return_type}" if call_return_type else "%return "
                 ret_mid = await self.dh.add_msg(
-                    "%return ",
+                    ret_scaffold,
                     msg_type="code",
                     msgid=after_anchor,
                     position="after",

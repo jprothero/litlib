@@ -358,6 +358,47 @@ def _strip_call_arg_annotations(args_src: str) -> tuple[str, tuple[str, ...], di
     return ", ".join(cleaned_parts), tuple(pos_types), kw_types
 
 
+def _scan_call_return_type(code: str, start_idx: int) -> tuple[str, int]:
+    """Scan a trailing type expression after `$fn(...) -> ` up to a statement/expression boundary."""
+    n = len(code)
+    i = start_idx
+    while i < n and code[i] in (" ", "\t"):
+        i += 1
+    type_start = i
+    depth = 0
+    while i < n:
+        ch = code[i]
+        if ch in ("'", '"'):
+            i = _skip_string(code, i)
+            continue
+        if ch in "([{":
+            depth += 1
+            i += 1
+            continue
+        if ch in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+            i += 1
+            continue
+        if depth == 0:
+            if ch in ("\n", "\r", "#", ";", ","):
+                break
+            if code[i : i + 2] in ("==", "!=", "<=", ">="):
+                break
+            if ch in ("<", ">"):
+                break
+            if ch.isalpha() and (i == type_start or code[i - 1] in (" ", "\t")):
+                m_kw = re.match(r"(?:and|or|if|else|in|is|not)\b", code[i:])
+                if m_kw and i > type_start:
+                    break
+        i += 1
+    raw = code[type_start:i]
+    stripped = raw.rstrip(" \t")
+    end_idx = type_start + len(stripped)
+    return stripped, end_idx
+
+
 def _extract_call_arg_meta(args_src: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return `(positional_arg_names, literal_kwarg_names)` parsed directly from the call-site AST."""
     names: list[str] = []
@@ -454,6 +495,17 @@ def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_
                 inner_clean, arg_types, kw_types = _strip_call_arg_annotations(inner_raw)
                 inner_rewritten = _rewrite_dollar_exprs(inner_clean, strip_edit=strip_edit).strip()
                 arg_names, kw_literals = _extract_call_arg_meta(inner_clean)
+                # Optional trailing `-> ReturnType` right after `$name(...)`
+                next_idx = close_idx + 1
+                ret_ws = next_idx
+                while ret_ws < n and code[ret_ws] in (" ", "\t"):
+                    ret_ws += 1
+                call_ret_type = ""
+                if code[ret_ws : ret_ws + 2] == "->":
+                    scanned_rt, rt_end = _scan_call_return_type(code, ret_ws + 2)
+                    if scanned_rt:
+                        call_ret_type = scanned_rt
+                        next_idx = rt_end
                 extras: list[str] = []
                 if is_edit and not strip_edit:
                     extras.append("_edit=True")
@@ -468,12 +520,14 @@ def _rewrite_dollar_exprs(code: str, *, assign_target: str | None = None, strip_
                     extras.append(f"_arg_types={arg_types!r}")
                 if kw_types:
                     extras.append(f"_kw_types={kw_types!r}")
+                if call_ret_type:
+                    extras.append(f"_return_type={call_ret_type!r}")
                 call_parts = [repr(name)]
                 if inner_rewritten:
                     call_parts.append(inner_rewritten)
                 call_parts.extend(extras)
                 out.append(f"__litlib__.call({', '.join(call_parts)})")
-                i = close_idx + 1
+                i = next_idx
                 continue
 
         # Otherwise leave literal `$` alone
