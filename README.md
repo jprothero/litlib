@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="./assets/logo-light.png" />
-    <img alt="litlib" src="./assets/logo-light.png" width="380" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jprothero/litlib/main/assets/logo-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/jprothero/litlib/main/assets/logo-light.png" />
+    <img alt="litlib" src="https://raw.githubusercontent.com/jprothero/litlib/main/assets/logo-light.png" width="380" />
   </picture>
 </p>
 
@@ -15,7 +15,7 @@ Call any notebook under `notebooks/` like a Python function (`$stats.zscore(xs)`
 No browser extensions, no custom server, and zero lock-in — every helper is just a standard `.ipynb` on disk built on top of SolveIt's own `dialoghelper`, `CRAFT.ipynb`, Export flags, `%autoreload 2`, and `pycachy`.
 
 <p align="center">
-  <img alt="litlib inline creation, auto-unfold debugging, and namespace search in SolveIt" src="./assets/demo.gif" width="880" />
+  <img alt="litlib inline creation, auto-unfold debugging, and namespace search in SolveIt" src="https://raw.githubusercontent.com/jprothero/litlib/main/assets/demo.gif" width="880" />
 </p>
 
 ---
@@ -118,4 +118,4 @@ Open any SolveIt dialog in that directory. `litlib init` merges 2 tagged cells i
 
 Early feedback, bug reports, workflow ideas, example notebooks, and PRs are very welcome — open an [issue](https://github.com/jprothero/litlib/issues) or PR on GitHub.
 
-Licensed under the [Apache License 2.0](./LICENSE).
+Licensed under the [Apache License 2.0](https://github.com/jprothero/litlib/blob/main/LICENSE).
