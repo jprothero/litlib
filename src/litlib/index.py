@@ -24,7 +24,7 @@ from litlib.resolver import (
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-INDEX_SCHEMA_VERSION = 3
+INDEX_SCHEMA_VERSION = 4
 
 
 def _subtokenize(text: str) -> list[str]:
@@ -265,6 +265,7 @@ class NotebookIndex:
         self.notebooks_dir = notebooks_dir
         self.index_file = self.root_dir / ".litlib_index" / "index.json"
         self.entries: dict[str, IndexedEntry] = {}
+        self._loaded_version: int = INDEX_SCHEMA_VERSION
         self._load_disk()
 
     def _load_disk(self) -> None:
@@ -337,6 +338,10 @@ class NotebookIndex:
         return entry
 
     def refresh(self, *, force: bool = False) -> int:
+        if getattr(self, "_loaded_version", None) != INDEX_SCHEMA_VERSION:
+            self.entries = {}
+            self._loaded_version = INDEX_SCHEMA_VERSION
+            force = True
         live: set[str] = set()
         for p in iter_notebooks(self.root_dir, self.notebooks_dir):
             entry = self.index_notebook(p, force=force)
