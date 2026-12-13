@@ -60,6 +60,7 @@ Open any dialog in that folder — `CRAFT.ipynb` automatically loads `%load_ext 
 | `res = $foo(x)` / `$stats.zscore(xs)` | Run compiled notebook; unfolds inline if missing or on runtime error |
 | `$!foo(x)` | Unfold existing `notebooks/foo.ipynb` (notes, prompts, code) inline to edit |
 | `$"query"` / `$stats."query"` | Search `notebooks/` (or a subfolder) with BM25 + subtoken late-interaction |
+| `$` / `$stats.` + `Ctrl+Space` | Autocomplete sub-notebook names and folder namespaces in SolveIt |
 | `%return expr` | Save git-clean `.ipynb` (strips code outputs, keeps AI prompts), compile, index, restore parent scope |
 | `%revert` | Undo an active inline edit and restore parent scope + dialog cleanly |
 
