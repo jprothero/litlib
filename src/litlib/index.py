@@ -24,7 +24,7 @@ from litlib.resolver import (
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-INDEX_SCHEMA_VERSION = 2
+INDEX_SCHEMA_VERSION = 3
 
 
 def _subtokenize(text: str) -> list[str]:
@@ -248,8 +248,7 @@ class SearchResults:
                 except Exception:
                     pass
             lead_html = (
-                '<div style="color:#64748b;font-size:12px;margin-top:2px;'
-                'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">'
+                '<div style="color:#64748b;font-size:12.5px;margin-top:2px;font-family:inherit;">'
                 f"{html.escape(h.lead)}</div>"
                 if h.lead
                 else ""
@@ -275,17 +274,13 @@ class SearchResults:
         )
 
 
-def _first_lead_line(notes: list[str], code_blocks: list[str]) -> str:
-    for block in notes:
+def _first_lead_line(md_notes: list[str], max_chars: int = 120) -> str:
+    """Return the first Markdown note description line (truncated with `…`), or empty string if none."""
+    for block in md_notes:
         for ln in block.splitlines():
             s = ln.strip().lstrip("#").strip()
             if s:
-                return s[:140]
-    for block in code_blocks:
-        for ln in block.splitlines():
-            s = ln.strip()
-            if s and not s.startswith(("# inputs", "%inputs", "%%inputs", "%return", "#|")):
-                return s[:120]
+                return (s[: max_chars - 1].rstrip() + "…") if len(s) > max_chars else s
     return ""
 
 
@@ -336,6 +331,7 @@ class NotebookIndex:
         if ret_type:
             sig = f"{sig} -> {ret_type}"
 
+        md_notes: list[str] = []
         notes: list[str] = []
         codes: list[str] = []
         for msg in notebook_to_messages(nb):
@@ -346,16 +342,17 @@ class NotebookIndex:
             if mtype == "code":
                 codes.append(src)
             elif mtype == "note":
+                md_notes.append(src)
                 notes.append(src)
             elif mtype == "prompt":
-                # Keep user prompt intent searchable too
+                # Keep user prompt intent searchable too (without using prompts as the human description lead)
                 notes.append(src)
 
         entry = IndexedEntry(
             call_name=call_name,
             rel_path=rel_path,
             signature=sig,
-            lead=_first_lead_line(notes, codes),
+            lead=_first_lead_line(md_notes),
             content_hash=chash,
             name_tokens=_subtokenize(f"{call_name} {sig}"),
             note_tokens=_subtokenize("\n".join(notes)),
