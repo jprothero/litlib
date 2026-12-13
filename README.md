@@ -53,7 +53,7 @@ Build on what SolveIt already does well while removing the usual notebook fricti
 ## Quickstart (SolveIt)
 
 ```bash
-pip install git+https://github.com/jprothero/litlib.git
+pip install litlib
 litlib init
 ```
 
