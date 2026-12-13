@@ -637,10 +637,10 @@ def test_cli_init_craft_notebook_and_flags(tmp_path: Path, capsys: pytest.Captur
     (gi_proj / ".gitignore").write_text("__pycache__/\n.litlib_cache\n", encoding="utf-8")
     assert cli_main(["init", str(gi_proj)]) == 0
     gi_out = capsys.readouterr().out
-    assert "Updated .gitignore (added .litlib_index/, cachy.jsonl)" in gi_out
+    assert "Updated .gitignore (added .litlib_index/, CRAFT.ipynb, cachy.jsonl)" in gi_out
     gi_text = (gi_proj / ".gitignore").read_text(encoding="utf-8")
     assert gi_text.startswith("__pycache__/\n.litlib_cache\n")
-    assert ".litlib_index/" in gi_text and "cachy.jsonl" in gi_text
+    assert ".litlib_index/" in gi_text and "CRAFT.ipynb" in gi_text and "cachy.jsonl" in gi_text
     assert gi_text.count(".litlib_cache") == 1  # not duplicated!
 
     # `--verbose` / `--json` prints full JSON details with `action == "unchanged"`

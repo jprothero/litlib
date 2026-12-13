@@ -261,9 +261,9 @@ def sync_craft_on_load(root_dir: Path, cfg: LitlibConfig, *, version: str = PACK
 
 
 def ensure_gitignore(root: Path, cfg: LitlibConfig) -> dict[str, Any]:
-    """Ensure litlib cache/index artifacts are ignored in `.gitignore`, appending only missing entries."""
+    """Ensure litlib cache/index/generated artifacts are ignored in `.gitignore`, appending only missing entries."""
     gi_path = root / ".gitignore"
-    required = [".litlib_cache/", ".litlib_index/"]
+    required = [".litlib_cache/", ".litlib_index/", "CRAFT.ipynb"]
     if cfg.pycachy:
         required.append("cachy.jsonl")
 

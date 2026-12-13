@@ -39,7 +39,7 @@
 | Path | Role & Key Schema |
 |---|---|
 | `.litlib.toml` | Workspace root marker & config (`notebooks_dir`, `inputs_style="meta"`, `autoreload=true`, `pycachy=true`). |
-| `CRAFT.ipynb` | Managed SolveIt bootstrap: 2 cells stamped with `metadata.litlib = {managed: true, role: "setup"\|"guide", version, sha256}`. Hand-edited managed cells (hash mismatch) and user cells are always preserved unless `--force-craft`. |
+| `CRAFT.ipynb` | Managed SolveIt bootstrap (added to `.gitignore` by `litlib init`; already-tracked team copies stay tracked): 2 cells stamped with `metadata.litlib = {managed: true, role: "setup"\|"guide", version, sha256}`. Hand-edited managed cells (hash mismatch) and user cells are always preserved unless `--force-craft`. |
 | `notebooks/**/*.ipynb` | Git-clean nbformat v4: deterministic IDs (`c000`, `c001`, …), code `outputs=[]`, `execution_count=null`, volatile Jupyter meta stripped; preserves `metadata.litlib = {version: 1, inputs: "..."}` and sparse `metadata.solveit` (`msg_type`, bool flags `exported`/`skipped`/`pinned`/`*_collapsed`, prompt `output`). Uses a **blocklist** so unknown SolveIt metadata keys are never dropped. |
 | `notebooks/_archive/` | Archived notebooks; collisions get `_YYYYMMDD_HHMMSS[_N]` postfix so prior archives are never overwritten. |
 | `.litlib_cache/compiled/<rel>.py` | Auto-compiled modules (`# litlib-source-hash: v4:<sha256[:16]>`, hoisted imports/defs/classes, `def _litlib_entry(<params>, *, __litlib__=None):`). Syntax-checked via `compile(...)` *before* writing to disk. |

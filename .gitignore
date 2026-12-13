@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .litlib_cache/
 .litlib_index/
+CRAFT.ipynb
 .ipynb_checkpoints/
 cachy.jsonl
 dist/
