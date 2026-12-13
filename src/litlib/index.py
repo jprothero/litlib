@@ -206,7 +206,7 @@ class SearchResults:
         lines = [hdr]
         for h in self.hits:
             lead = f" — {h.lead}" if h.lead else ""
-            lines.append(f"- `${h.call_name}{h.signature}` (`{h.rel_path}`){lead}")
+            lines.append(f"- `${h.call_name}{h.signature}`{lead}")
         return "\n".join(lines)
 
     def __str__(self) -> str:
@@ -445,10 +445,14 @@ def read_subnotebook_markdown(
         name, Path(root_dir), notebooks_dir=notebooks_dir, current_dialog=current_dialog
     )
     if not nb_path.is_file():
-        return f"Sub-notebook `${call_name}` not found (expected `{nb_path}`)."
+        return f"Sub-notebook `${call_name}` not found."
     nb = read_notebook(nb_path)
+    parsed_in, ret_type = extract_notebook_signature(nb)
+    sig = parsed_in.signature_str() if parsed_in else "()"
+    if ret_type:
+        sig = f"{sig} -> {ret_type}"
     msgs = notebook_to_messages(nb)
-    parts = [f"# ${call_name} (`{nb_path.relative_to(Path(root_dir).resolve()).as_posix()}`)"]
+    parts = [f"# ${call_name}{sig}"]
     for idx, m in enumerate(msgs):
         mtype = m["msg_type"]
         content = m["content"].rstrip()
