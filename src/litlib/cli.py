@@ -105,11 +105,11 @@ def _build_managed_craft_cells(
     guide_text = (
         "### litlib (composable sub-notebooks)\n"
         f"- **Library layout:** Reusable sub-notebooks live under `{cfg.notebooks_dir}/` where folder path equals dotted `$` name "
-        f"(e.g. `{cfg.notebooks_dir}/stats/zscore.ipynb` -> `$stats.zscore(xs)`). Folders or files starting with `_` (such as `_archive/`) are private and excluded from search.\n"
+        f"(e.g. `{cfg.notebooks_dir}/stats/zscore.ipynb` -> `$stats.zscore(xs)`). Bare `$foo(...)` resolves in the current folder first; dotted `$pkg.foo(...)` always resolves from `{cfg.notebooks_dir}/` root. Folders or files starting with `_` (such as `_archive/` or `_index.ipynb`) are private and excluded from search.\n"
         "- **Call & edit inline:**\n"
         "  - `res = $name(args...)` runs the compiled callable. If missing — or if the body raises a runtime error — it unfolds inline right below the call in a strictly isolated Python scope (no hidden parent globals, no leaked temp vars). Call-boundary argument/type errors raise `TypeError` without unfolding.\n"
         "  - `$!name(args...)` unfolds an existing sub-notebook inline with its full literate history to edit or update its signature.\n"
-        "  - Inside an unfolded frame (bounded by `#### ↳` and `#### ↰ end`), edit the existing `%return` cell in place (rather than adding a second `%return` cell) and finish with `%return <expr>` (or `%return <expr> -> ReturnType` for runtime return-type checking) to save a git-clean `.ipynb`, compile, index, and clean up. Cancel with `%revert`.\n"
+        "  - Inside an unfolded frame (bounded by `#### ↳` and `#### ↰ end`), edit the existing `%return` cell in place (never add a second `%return` cell) and finish with `%return <expr>` (call-site `-> ReturnType` is inherited automatically, or specify `%return <expr> -> ReturnType`) to save a git-clean `.ipynb`, compile, index, and clean up. Cancel with `%revert`.\n"
         "- **Pure `$` philosophy (functions AND classes — stay in `$` space!):**\n"
         "  - Everything reusable — both functions (`res = $pkg.fn(args...)`) and classes/dataclasses (`MyClass = $pkg.MyClass()` ending with `%return MyClass`) — lives as a normal `$` sub-notebook. Never hand-write `.ipynb` files on disk with `write_notebook(...)` or invent separate non-`$` \"hybrid\" module notebooks.\n"
         "  - `litlib` automatically hoists top-level `import`, `class`, and `def` statements to module scope and caches compiled modules by content hash, so `$pkg.MyClass() is $pkg.MyClass()` is always `True` (`isinstance`, type hints, and methods calling `$` helpers all work cleanly).\n"
@@ -351,6 +351,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_init = sub.add_parser("init", help="Initialize or refresh notebooks/, .litlib.toml, and managed CRAFT.ipynb cells")
     p_init.add_argument("dir", nargs="?", default=".", help="Target workspace directory (default: .)")
+    p_init.add_argument("--dir", dest="dir_flag", default=None, help=argparse.SUPPRESS)
     p_init.add_argument("--notebooks-dir", default=None, help="Sub-notebook root folder (default: notebooks)")
     p_init.add_argument("--inputs-style", choices=["meta", "comment", "magic"], default=None, help=argparse.SUPPRESS)
     p_init.add_argument("--no-autoreload", action="store_true", help="Omit %%autoreload 2 from CRAFT.ipynb")
@@ -404,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "init":
         res = init_workspace(
-            args.dir,
+            args.dir_flag or args.dir,
             notebooks_dir=args.notebooks_dir,
             inputs_style=args.inputs_style,
             autoreload=False if args.no_autoreload else None,
