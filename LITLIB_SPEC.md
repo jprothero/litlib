@@ -30,7 +30,7 @@
   - Calling `$!` with annotations **updates** the helper's signature/types (surfacing `# inputs:` automatically if typed).
 - **Finishing a frame:** edit the existing `%return` cell in place (never add a second `%return` cell) and run `%return [--collapse|--delete] <expr> [-> ReturnType]`. Call-site `-> ReturnType` is inherited automatically. Validation runs *before* saving or closing the frame; on success, saves a git-clean `.ipynb`, compiles, indexes, restores parent RAM, replays the caller cell (encoding stdout/result as valid Jupyter JSON outputs), and removes (`delete`, default) or collapses (`collapse`) the frame cells. Cancel anytime with `%revert`.
 - **Selective export:** if *any* code cell has `#| export` (or SolveIt `exported=1`), only exported cells (+ inputs & `%return`) compile into the callable; unexported scratch/test cells stay colocated in the `.ipynb`.
-- **Live config:** `%litlib_config key=val ... [save=true]` tunes `notebooks_dir`, `inputs_style`, `on_return`, `autoreload`, `pycachy` live (and persists to `.litlib.toml` with `save=true`).
+- **Live config:** `%litlib_config key=val ... [save=true]` tunes `notebooks_dir`, `inputs_style`, `on_return`, `autoreload` live (and persists to `.litlib.toml` with `save=true`).
 
 ---
 
@@ -38,7 +38,7 @@
 
 | Path | Role & Key Schema |
 |---|---|
-| `.litlib.toml` | Workspace root marker & config (`notebooks_dir`, `inputs_style="meta"`, `autoreload=true`, `pycachy=true`). |
+| `.litlib.toml` | Workspace root marker & config (`notebooks_dir`, `inputs_style="meta"`, `autoreload=true`). |
 | `CRAFT.ipynb` | Managed SolveIt bootstrap (added to `.gitignore` by `litlib init`; already-tracked team copies stay tracked): 2 cells stamped with `metadata.litlib = {managed: true, role: "setup"\|"guide", version, sha256}`. Hand-edited managed cells (hash mismatch) and user cells are always preserved unless `--force-craft`. |
 | `notebooks/**/*.ipynb` | Git-clean nbformat v4: deterministic IDs (`c000`, `c001`, …), code `outputs=[]`, `execution_count=null`, volatile Jupyter meta stripped; preserves `metadata.litlib = {version: 1, inputs: "..."}` and sparse `metadata.solveit` (`msg_type`, bool flags `exported`/`skipped`/`pinned`/`*_collapsed`, prompt `output`). Uses a **blocklist** so unknown SolveIt metadata keys are never dropped. |
 | `notebooks/_archive/` | Archived notebooks; collisions get `_YYYYMMDD_HHMMSS[_N]` postfix so prior archives are never overwritten. |
@@ -50,7 +50,7 @@
 ## 3. CLI & SolveIt `&litlib_*` AI Tools
 
 ### CLI (`litlib <cmd>`)
-- `litlib init [dir] [--dir DIR] [--notebooks-dir DIR] [--no-autoreload] [--no-pycachy] [--force-craft] [--remove-craft] [--reset-config] [--verbose]` — initialize/refresh `notebooks/`, `.litlib.toml`, managed `CRAFT.ipynb`, `.gitignore`, and search index.
+- `litlib init [dir] [--dir DIR] [--notebooks-dir DIR] [--no-autoreload] [--force-craft] [--remove-craft] [--reset-config] [--verbose]` — initialize/refresh `notebooks/`, `.litlib.toml`, managed `CRAFT.ipynb`, `.gitignore`, and search index.
 - `litlib search "<query>" [--prefix P] [--top-k 6] [--dir .]` — hybrid BM25 + subtoken MaxSim search.
 - `litlib index [--force] [--dir .]` — rebuild/refresh `.litlib_index/index.json`.
 - `litlib clean [paths...] [--dir .]` — `nbdev_clean`-style clean preserving SolveIt & `litlib` metadata.

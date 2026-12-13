@@ -12,7 +12,7 @@
 
 Call any notebook under `notebooks/` like a Python function (`$stats.zscore(xs)`). Unlike switching tabs or using `import_dlg`, calling a missing helper — or prefixing `$!` to edit — unfolds it **inline** right below your call in a strictly isolated Python scope with your live RAM objects already bound. Run `%return`, and `litlib` saves a git-clean `.ipynb`, compiles a fast callable, updates the search index, and folds cleanly back into your dialog.
 
-No browser extensions, no custom server, and zero lock-in — every helper is just a standard `.ipynb` on disk built on top of SolveIt's own `dialoghelper`, `CRAFT.ipynb`, Export flags, `%autoreload 2`, and `pycachy`.
+No browser extensions, no custom server, and zero lock-in — every helper is just a standard `.ipynb` on disk built on top of SolveIt's own `dialoghelper`, `CRAFT.ipynb`, Export flags, and `%autoreload 2`.
 
 <p align="center">
   <img alt="litlib inline creation, auto-unfold debugging, and namespace search in SolveIt" src="https://raw.githubusercontent.com/jprothero/litlib/main/assets/demo.gif" width="880" />
@@ -46,7 +46,7 @@ Build on what SolveIt already does well while removing the usual notebook fricti
 - **Composable library (`nbdev`-style):** Each helper lives as a git-clean `.ipynb` under `notebooks/` with its notes, AI prompts, and tests colocated. Toggle SolveIt's **Export** flag (`#| export`) on core cells to compile only the implementation while keeping checks and explorations beside it.
 - **Keep dialogs readable:** Split logic into modular `$folder.name(...)` helpers top-down as you go — or ask SolveIt's AI to refactor existing cells with `&litlib_extract` — instead of refactoring giant notebooks later.
 - **Lightweight contracts & instant debugging:** Inferred signatures and literal defaults (`$scale(xs, factor=2)`), optional inline type annotations (`$scale(xs: list[float], factor: float = 2.0) -> list[float]`) checked at runtime, and automatic inline unfold with live inputs bound whenever a function body raises an error.
-- **Built-in discovery & opinionated defaults:** Folder-as-namespace (`notebooks/stats/zscore.ipynb` ↔ `$stats.zscore`), intent search (`$"..."`, `$stats."..."`, `Ctrl+Space`, `&litlib_search`), cleanup (`litlib archive`, `litlib clean`), and `%autoreload 2` + `pycachy` wired safely via `CRAFT.ipynb`.
+- **Built-in discovery & opinionated defaults:** Folder-as-namespace (`notebooks/stats/zscore.ipynb` ↔ `$stats.zscore`), intent search (`$"..."`, `$stats."..."`, `Ctrl+Space`, `&litlib_search`), cleanup (`litlib archive`, `litlib clean`), and `%autoreload 2` wired safely via `CRAFT.ipynb`.
 
 ---
 
@@ -59,7 +59,7 @@ litlib init
 
 *(For local development / editable install: `git clone https://github.com/jprothero/litlib.git && pip install -e ./litlib`.)*
 
-Open any SolveIt dialog in that directory. `litlib init` merges 2 tagged cells into `CRAFT.ipynb` (preserving any existing cells you have) to load `%load_ext litlib`, `%autoreload 2`, `pycachy`, and a concise AI guide so SolveIt knows how to search, read, and extract helpers in `notebooks/`.
+Open any SolveIt dialog in that directory. `litlib init` merges 2 tagged cells into `CRAFT.ipynb` (preserving any existing cells you have) to load `%load_ext litlib`, `%autoreload 2`, and a concise AI guide so SolveIt knows how to search, read, and extract helpers in `notebooks/`.
 
 ---
 
@@ -90,11 +90,11 @@ Open any SolveIt dialog in that directory. `litlib init` merges 2 tagged cells i
 - **Focus flow:** `Shift+Enter` on a `$` call advances focus to the next cell on `%return`; `Ctrl+Enter` / `Cmd+Enter` stays on the `$` call cell.
 
 ### Safe `CRAFT.ipynb` & Upgrades
-- `litlib init` merges 2 tagged managed cells into any existing `CRAFT.ipynb` without touching your own cells (skipping `%autoreload` / `enable_cachy` if already present) and appends missing cache entries to `.gitignore`.
+- `litlib init` merges 2 tagged managed cells into any existing `CRAFT.ipynb` without touching your own cells (skipping `%autoreload` if already present) and appends missing cache/generated entries to `.gitignore`.
 - Hand-editing a managed cell opts it out of future overwrites (via `sha256`); use `--force-craft` to reset or `--remove-craft` to remove managed cells cleanly.
 
 ### CLI
-- `litlib init [--no-autoreload] [--no-pycachy] [--verbose]`
+- `litlib init [--no-autoreload] [--verbose]`
 - `litlib search "<query>" [--prefix stats]`
 - `litlib index [--force]`
 - `litlib archive <patterns...> [--restore] [--dry-run] [--force]` — move matching notebooks (`qa/*` or `qa.*`) to `notebooks/_archive/` (any `_`-prefixed folder/file stays private and unindexed) with live-caller warnings

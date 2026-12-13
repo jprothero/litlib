@@ -59,7 +59,6 @@ def _build_managed_craft_cells(
     cfg: LitlibConfig,
     *,
     has_user_autoreload: bool = False,
-    has_user_pycachy: bool = False,
     has_user_load_ext: bool = False,
     version: str = PACKAGE_VERSION,
 ) -> list[NotebookNode]:
@@ -67,21 +66,13 @@ def _build_managed_craft_cells(
     setup_parts: list[str] = []
     if cfg.autoreload and not has_user_autoreload:
         setup_parts.append("%load_ext autoreload\n%autoreload 2")
-    if cfg.pycachy and not has_user_pycachy:
-        setup_parts.append(
-            "try:\n"
-            "    from cachy import enable_cachy\n"
-            "    enable_cachy()\n"
-            "except ImportError:\n"
-            "    pass"
-        )
     if not has_user_load_ext:
         setup_parts.append("%load_ext litlib")
 
     cells: list[NotebookNode] = []
     if setup_parts:
         setup_src = (
-            "# managed by litlib — configure via .litlib.toml or `litlib init --no-pycachy --no-autoreload`\n"
+            "# managed by litlib — configure via .litlib.toml or `litlib init --no-autoreload`\n"
             + "\n\n".join(setup_parts)
         )
         setup_cell = new_code_cell(setup_src)
@@ -180,7 +171,6 @@ def merge_craft_notebook(
     new_managed = _build_managed_craft_cells(
         cfg,
         has_user_autoreload=("%autoreload" in user_code_src),
-        has_user_pycachy=("enable_cachy" in user_code_src),
         has_user_load_ext=("%load_ext litlib" in user_code_src),
         version=version,
     )
@@ -262,10 +252,9 @@ def sync_craft_on_load(root_dir: Path, cfg: LitlibConfig, *, version: str = PACK
 
 def ensure_gitignore(root: Path, cfg: LitlibConfig) -> dict[str, Any]:
     """Ensure litlib cache/index/generated artifacts are ignored in `.gitignore`, appending only missing entries."""
+    del cfg
     gi_path = root / ".gitignore"
     required = [".litlib_cache/", ".litlib_index/", "CRAFT.ipynb"]
-    if cfg.pycachy:
-        required.append("cachy.jsonl")
 
     if not gi_path.is_file():
         gi_path.write_text("# litlib\n" + "\n".join(required) + "\n", encoding="utf-8")
@@ -294,7 +283,6 @@ def init_workspace(
     notebooks_dir: str | None = None,
     inputs_style: str | None = None,
     autoreload: bool | None = None,
-    pycachy: bool | None = None,
     force_craft: bool = False,
     remove_craft: bool = False,
     reset_config: bool = False,
@@ -311,8 +299,6 @@ def init_workspace(
         cfg.inputs_style = inputs_style  # type: ignore[assignment]
     if autoreload is not None:
         cfg.autoreload = autoreload
-    if pycachy is not None:
-        cfg.pycachy = pycachy
     cfg.validate()
 
     craft_path = root / "CRAFT.ipynb"
@@ -351,7 +337,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--notebooks-dir", default=None, help="Sub-notebook root folder (default: notebooks)")
     p_init.add_argument("--inputs-style", choices=["meta", "comment", "magic"], default=None, help=argparse.SUPPRESS)
     p_init.add_argument("--no-autoreload", action="store_true", help="Omit %%autoreload 2 from CRAFT.ipynb")
-    p_init.add_argument("--no-pycachy", action="store_true", help="Omit pycachy enable_cachy() from CRAFT.ipynb")
     p_init.add_argument("--force-craft", action="store_true", help="Overwrite entire CRAFT.ipynb instead of merging managed cells")
     p_init.add_argument("--remove-craft", action="store_true", help="Remove only litlib managed cells from CRAFT.ipynb")
     p_init.add_argument("--reset-config", action="store_true", help="Reset .litlib.toml back to package defaults")
@@ -405,7 +390,6 @@ def main(argv: list[str] | None = None) -> int:
             notebooks_dir=args.notebooks_dir,
             inputs_style=args.inputs_style,
             autoreload=False if args.no_autoreload else None,
-            pycachy=False if args.no_pycachy else None,
             force_craft=bool(args.force_craft),
             remove_craft=bool(args.remove_craft),
             reset_config=bool(args.reset_config),

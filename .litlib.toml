@@ -2,4 +2,3 @@
 notebooks_dir = "notebooks"
 inputs_style = "meta"  # "meta" (stored in notebook metadata), "comment", or "magic"
 autoreload = true
-pycachy = true

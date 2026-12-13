@@ -637,10 +637,10 @@ def test_cli_init_craft_notebook_and_flags(tmp_path: Path, capsys: pytest.Captur
     (gi_proj / ".gitignore").write_text("__pycache__/\n.litlib_cache\n", encoding="utf-8")
     assert cli_main(["init", str(gi_proj)]) == 0
     gi_out = capsys.readouterr().out
-    assert "Updated .gitignore (added .litlib_index/, CRAFT.ipynb, cachy.jsonl)" in gi_out
+    assert "Updated .gitignore (added .litlib_index/, CRAFT.ipynb)" in gi_out
     gi_text = (gi_proj / ".gitignore").read_text(encoding="utf-8")
     assert gi_text.startswith("__pycache__/\n.litlib_cache\n")
-    assert ".litlib_index/" in gi_text and "CRAFT.ipynb" in gi_text and "cachy.jsonl" in gi_text
+    assert ".litlib_index/" in gi_text and "CRAFT.ipynb" in gi_text
     assert gi_text.count(".litlib_cache") == 1  # not duplicated!
 
     # `--verbose` / `--json` prints full JSON details with `action == "unchanged"`
@@ -650,19 +650,17 @@ def test_cli_init_craft_notebook_and_flags(tmp_path: Path, capsys: pytest.Captur
     assert out["craft_written"] is False
 
     cfg = load_config(tmp_path)
-    assert cfg.inputs_style == "magic" and cfg.on_return == "delete" and cfg.autoreload is True and cfg.pycachy is True
+    assert cfg.inputs_style == "magic" and cfg.on_return == "delete" and cfg.autoreload is True
 
     craft_src = "\n".join(c.source for c in read_notebook(tmp_path / "CRAFT.ipynb").cells)
     assert "%autoreload 2" in craft_src
-    assert "enable_cachy()" in craft_src
     assert "%load_ext litlib" in craft_src
 
-    # Verify `--no-autoreload --no-pycachy --force-craft` omits both cleanly
-    assert cli_main(["init", str(tmp_path), "--no-autoreload", "--no-pycachy", "--force-craft"]) == 0
+    # Verify `--no-autoreload --force-craft` omits autoreload cleanly
+    assert cli_main(["init", str(tmp_path), "--no-autoreload", "--force-craft"]) == 0
     capsys.readouterr()
     craft_min = "\n".join(c.source for c in read_notebook(tmp_path / "CRAFT.ipynb").cells)
     assert "%autoreload 2" not in craft_min
-    assert "enable_cachy()" not in craft_min
     assert "%load_ext litlib" in craft_min
 
 
@@ -936,7 +934,7 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
     assert any("&litlib_extract" in s for s in sources)
 
     # 2. Simulate an older package version (`0.0.1`) in managed cells -> `sync_craft_on_load` auto-updates ONLY unedited managed cells!
-    #    Also hand-edit the `setup` cell (removing `enable_cachy`) and verify our sha256 eject preserves the hand-edit!
+    #    Also hand-edit the `setup` cell and verify our sha256 eject preserves the hand-edit!
     for c in nb.cells:
         if (c.metadata.get("litlib") or {}).get("managed"):
             c.metadata["litlib"]["version"] = "0.0.1"
@@ -944,7 +942,7 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
                 c.source = "OLD OUTDATED GUIDE"
                 c.metadata["litlib"]["sha256"] = _cell_hash(c.source)  # simulates unedited older guide
             elif c.metadata["litlib"]["role"] == "setup":
-                c.source = "%load_ext litlib  # hand-edited without pycachy"
+                c.source = "%load_ext litlib  # custom hand-edited setup"
     write_notebook(nb, craft)
 
     cfg = load_config(proj)
@@ -953,13 +951,12 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
     assert any("Do not overwrite me!" in c.source for c in nb_after.cells)
     assert not any("OLD OUTDATED GUIDE" in c.source for c in nb_after.cells)
     assert any("%revert" in c.source for c in nb_after.cells)
-    assert any("hand-edited without pycachy" in c.source for c in nb_after.cells)
-    assert not any("enable_cachy" in c.source for c in nb_after.cells)
+    assert any("custom hand-edited setup" in c.source for c in nb_after.cells)
     # Re-running `litlib init` also preserves the hand-edited setup cell!
     assert cli_main(["init", str(proj), "--verbose"]) == 0
     reinit = json.loads(capsys.readouterr().out)
     assert "setup" in reinit["craft"]["customized_preserved"]
-    assert not any("enable_cachy" in c.source for c in read_notebook(craft).cells)
+    assert any("custom hand-edited setup" in c.source for c in read_notebook(craft).cells)
     # Second sync call is a clean no-op
     assert sync_craft_on_load(proj, cfg, version=PACKAGE_VERSION) == "ok"
 

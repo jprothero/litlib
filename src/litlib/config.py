@@ -22,7 +22,6 @@ class LitlibConfig:
     notebooks_dir: str = "notebooks"
     inputs_style: InputsStyle = "meta"
     autoreload: bool = True
-    pycachy: bool = True
     # Backend-only internal setting (not exposed in CLI or `.litlib.toml` template)
     on_return: OnReturnAction = "delete"
 
@@ -41,7 +40,6 @@ class LitlibConfig:
             f'notebooks_dir = "{self.notebooks_dir}"\n'
             f'inputs_style = "{self.inputs_style}"  # "meta" (stored in notebook metadata), "comment", or "magic"\n'
             f"autoreload = {'true' if self.autoreload else 'false'}\n"
-            f"pycachy = {'true' if self.pycachy else 'false'}\n"
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -49,7 +47,6 @@ class LitlibConfig:
             "notebooks_dir": self.notebooks_dir,
             "inputs_style": self.inputs_style,
             "autoreload": self.autoreload,
-            "pycachy": self.pycachy,
         }
 
 
@@ -87,8 +84,6 @@ def load_config(root_dir: Path | str | None = None) -> LitlibConfig:
             cfg.on_return = str(data["on_return"])  # type: ignore[assignment]
         if "autoreload" in data:
             cfg.autoreload = bool(data["autoreload"])
-        if "pycachy" in data:
-            cfg.pycachy = bool(data["pycachy"])
     return cfg.validate()
 
 

@@ -6,7 +6,6 @@ __pycache__/
 .litlib_index/
 CRAFT.ipynb
 .ipynb_checkpoints/
-cachy.jsonl
 dist/
 build/
 *.egg-info/

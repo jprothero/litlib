@@ -102,9 +102,6 @@ Builds directly on `litlib export` + `litlib docs`:
 - Optional `--create-repo` (`gh repo create`) to initialize/push a standalone GitHub repo.
 - Optional `--pypi` to scaffold `.github/workflows/ci.yml` + `.github/workflows/publish.yml` (OIDC Trusted Publishing) and print the 5 PyPI Pending Publisher fields.
 
-### Cleanup Notes for MVP2
-- **Remove `pycachy` default/dependency:** `pycachy` only caches in-kernel Python LLM SDK calls, not SolveIt UI Prompt cells. Drop `pycachy` from `pyproject.toml`, `config.py`, `cli.py` (`CRAFT.ipynb` setup + `cachy.jsonl` in `.gitignore`), and `README.md` — leaving `nbformat` as `litlib`'s sole runtime dependency.
-
 ---
 
 ## Tips for Driving Development Inside SolveIt
