@@ -102,14 +102,20 @@ def _build_managed_craft_cells(
         cells.append(setup_cell)
 
     guide_text = (
-        "### litlib conventions\n"
-        f"- Reusable sub-notebooks live under `{cfg.notebooks_dir}/`; folder path equals dotted `$` call name "
-        f"(e.g. `{cfg.notebooks_dir}/stats/zscore.ipynb` -> `$stats.zscore(xs)`).\n"
-        "- Calling `$name(...)` runs the compiled sub-notebook, or unfolds it inline if missing (or on error).\n"
-        "- Calling `$!name(...)` unfolds an existing sub-notebook inline with its full literate history for editing.\n"
-        "- Inside an inline frame, use `%return <expr>` to save, compile, index, and clean up; `%revert` undoes back to previous state.\n"
-        "- Mark core cells with SolveIt's Export flag (`#| export`) to exclude exploratory/test cells from compiled `$` calls.\n"
-        "- Use `&litlib_search` (and `&litlib_read` or `view_dlg`) to discover existing sub-notebooks before creating new ones."
+        "### litlib (composable sub-notebooks)\n"
+        f"- **Library layout:** Reusable sub-notebooks live under `{cfg.notebooks_dir}/` where folder path equals dotted `$` name "
+        f"(e.g. `{cfg.notebooks_dir}/stats/zscore.ipynb` -> `$stats.zscore(xs)`). Folders or files starting with `_` (such as `_archive/`) are private and excluded from search.\n"
+        "- **Call & edit inline:**\n"
+        "  - `res = $name(args...)` runs the compiled callable. If missing — or if the body raises a runtime error — it unfolds inline right below the call in a strictly isolated Python scope (no hidden parent globals, no leaked temp vars). Call-boundary argument/type errors raise `TypeError` without unfolding.\n"
+        "  - `$!name(args...)` unfolds an existing sub-notebook inline with its full literate history to edit or update its signature.\n"
+        "  - Inside an unfolded frame (bounded by `#### ↳` and `#### ↰ end`), finish with `%return <expr>` (or `%return <expr> -> ReturnType` for runtime return-type checking) to save a git-clean `.ipynb`, compile, index, and clean up. Cancel with `%revert`.\n"
+        "- **Parameters, types & selective export:**\n"
+        "  - When creating a new sub-notebook or adding parameters via `$!`, positional arguments must be named variables/attributes (not bare literals) or keyword args (`factor=2` infers a literal default; `factor=f` stays required). Add `# inputs: x: int, factor: float = 2.0` on line 1 only when explicit types or defaults are needed.\n"
+        "  - Toggle SolveIt's **Export** flag (`#| export`) on core implementation cells so `$` calls compile only exported cells while keeping scratch checks/tests colocated in the `.ipynb`.\n"
+        "- **Discovery & refactoring tools (stay in `$` space — avoid opening raw `.ipynb` paths):**\n"
+        "  - Check existing helpers first with `&litlib_search(query, prefix='')` (or `$\"query\"` / `$prefix.\"query\"` in code) and inspect with `&litlib_read('stats.zscore')`.\n"
+        "  - To refactor existing dialog cells into a sub-notebook, call `&litlib_extract(name, msg_ids, inputs='...', return_expr='...', return_type='', assign='', note='')` — it validates syntax, saves a git-clean `.ipynb`, compiles, indexes, and replaces those cells with `assign = $name(...)` atomically (ensure all needed `import`s are included in the extracted cells since sub-notebooks run in strict scope).\n"
+        "- **Style:** Keep the main dialog concise and narrative-driven. When a multi-step block is reusable, testable on its own, or starts crowding the dialog, suggest extracting it into a `$folder.name(...)` helper with a 1-line Markdown description note (which shows up in search) and explicit `-> ReturnType` where useful."
     )
     guide_cell = new_markdown_cell(guide_text)
     guide_cell.metadata["solveit"] = {

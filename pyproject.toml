@@ -1,17 +1,22 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "litlib"
-version = "0.2.1"
-description = "Build a live, composable library of notebooks inside SolveIt — call any notebook like a function, author inline in strict scope, and search your library by intent."
+version = "0.1.0"
+description = "Build a live, composable library of notebooks inside SolveIt."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "nbformat>=5.9",
     "pycachy",
 ]
+
+[project.urls]
+Repository = "https://github.com/jprothero/litlib"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]

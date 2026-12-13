@@ -111,9 +111,39 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
         """Read a sub-notebook by its dotted `$` name (e.g. `stats.zscore`)."""
         return rt.read(name)
 
+    async def litlib_extract(
+        name: str,
+        msg_ids: list[str] | str,
+        inputs: str = "",
+        return_expr: str = "",
+        return_type: str = "",
+        assign: str = "",
+        call_args: str = "",
+        note: str = "",
+        replace: bool = True,
+        overwrite: bool = False,
+    ) -> str:
+        """Extract existing dialog message IDs into a compiled `$name(...)` sub-notebook and replace them with a `$` call.
+
+        Example: `litlib_extract("stats.clean_pos", ["m1", "m2"], inputs="raw: list[int]", return_expr="out", return_type="list[int]", assign="cleaned", note="Keep positive numbers.")`
+        """
+        return await rt.aextract(
+            name,
+            msg_ids,
+            inputs=inputs,
+            return_expr=return_expr,
+            return_type=return_type,
+            assign=assign,
+            call_args=call_args,
+            note=note,
+            replace=replace,
+            overwrite=overwrite,
+        )
+
     ip.user_ns["__litlib__"] = rt
     ip.user_ns["litlib_search"] = litlib_search
     ip.user_ns["litlib_read"] = litlib_read
+    ip.user_ns["litlib_extract"] = litlib_extract
     # Re-snapshot baseline AFTER injecting our globals so strict frame isolation preserves them
     rt.snapshot_baseline_ns()
 
@@ -164,3 +194,4 @@ def unload_ipython_extension(ip: Any) -> None:
                 pass
     ip.user_ns.pop("litlib_search", None)
     ip.user_ns.pop("litlib_read", None)
+    ip.user_ns.pop("litlib_extract", None)

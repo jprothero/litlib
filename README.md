@@ -7,49 +7,55 @@
 </p>
 
 <p align="center">
-  <strong>Turn your <a href="https://solve.it.com">SolveIt</a> notebooks into a live, composable library.</strong>
+  <strong>Build a live, composable library of notebooks inside <a href="https://solve.it.com">SolveIt</a>.</strong>
 </p>
 
-Call any notebook like a function — `$stats.zscore(xs)`. If it doesn't exist yet (or hits an error), it unfolds **right inline** in a strictly isolated scope with your live RAM objects already bound. Build it with SolveIt's AI, run `%return`, and `litlib` saves the full literate notebook, compiles a fast callable, updates your search index, and folds cleanly back into your main dialog.
+Call any notebook under `notebooks/` like a Python function (`$stats.zscore(xs)`). Unlike switching tabs or using `import_dlg`, calling a missing helper — or prefixing `$!` to edit — unfolds it **inline** right below your call in a strictly isolated Python scope with your live RAM objects already bound. Run `%return`, and `litlib` saves a git-clean `.ipynb`, compiles a fast callable, updates the search index, and folds cleanly back into your dialog.
+
+No browser extensions, no custom server, and zero lock-in — every helper is just a standard `.ipynb` on disk built on top of SolveIt's own `dialoghelper`, `CRAFT.ipynb`, Export flags, `%autoreload 2`, and `pycachy`.
 
 ---
 
 ## The 30-Second Loop
 
-You're exploring data in a SolveIt dialog and want a reusable step:
+You're working through a SolveIt dialog and want a reusable step:
 
 ```python
 raw = [1, -2, 3, -4]
 cleaned = $clean_pos(raw)
 ```
 
-1. **Unfolds inline:** Because `notebooks/clean_pos.ipynb` doesn't exist yet, `litlib` opens 3 clean cells right below your call (`#### ↳ $clean_pos(raw)`, a focused code cell, and `%return `) inside a **strictly isolated Python scope** — `raw` is bound live (zero pickling), while parent globals are hidden so your sub-notebook stays self-contained.
-2. **Build with SolveIt:** Write code, notes, plots, or SolveIt AI prompts freely inside the block.
-3. **Return & reuse:** Run `%return out`. `litlib` saves the full literate history to `notebooks/clean_pos.ipynb`, compiles it, indexes it, removes the inline scaffolding, and binds `cleaned` in your parent dialog.
+1. **Unfolds inline:** Because `notebooks/clean_pos.ipynb` doesn't exist yet, `litlib` opens a bounded inline block right below your call (`#### ↳ $clean_pos(raw)` … `#### ↰ end $clean_pos`) in a **strictly isolated Python scope** — `raw` is bound live (zero pickling), while parent globals are hidden so the helper stays self-contained.
+2. **Build with SolveIt:** Write code, notes, plots, or SolveIt AI prompts inside the block.
+3. **Return & reuse:** Run `%return out` (or `%return out -> list[int]`). `litlib` saves a git-clean `.ipynb` (stripping volatile code outputs while keeping notes and AI prompt replies), compiles it, indexes it, removes the inline scaffolding, and binds `cleaned` in your parent dialog.
 
-Next time you run `$clean_pos([10, -5, 20])` — from *any* dialog — it executes the compiled function immediately.
+Every future `$clean_pos([10, -5, 20])` — from any dialog — executes the compiled Python function directly.
 
 ---
 
-## Why Composable Notebooks?
+## Why `litlib`
 
-- **Top-down literate programming, finally live:** Name the abstraction you wish existed (`$clean_pos(raw)`), step into it with your real live DataFrames/tensors/connections, and `%return` to the main narrative without breaking flow or juggling tabs.
-- **Strict isolation, zero hidden globals:** Temporary variables never leak into your parent dialog, and accidentally referencing an undeclared parent variable or missing `import` fails immediately while you build — guaranteeing every notebook in your library works standalone.
-- **Full literate history + fast execution (`nbdev`-native):** Every `notebooks/*.ipynb` keeps your notes, SolveIt AI prompts, and explorations intact while stripping volatile code outputs for clean git diffs. Toggle SolveIt's **Export** flag (`#| export`) on core cells to compile *only* the implementation for `$` calls while keeping scratch checks/tests right beside it.
-- **Interactive post-mortem debugging:** Calling `$!clean_pos(raw)` — or hitting a runtime error in `$clean_pos(raw)` — unfolds the full literate notebook inline with the exact live inputs bound, so you fix it right where it broke.
-- **Folder-as-namespace + smart search:** `notebooks/stats/zscore.ipynb` is `$stats.zscore(...)`. Search your whole library (or any folder prefix) by intent with `$"normalize vector"` / `$stats."zscore"`, or let SolveIt's AI discover existing helpers with `&litlib_search`.
+Build on what SolveIt already does well while removing the usual notebook friction:
+
+- **Stay in one dialog:** Author, edit (`$!`), and debug sub-notebooks inline with live DataFrames, tensors, and connections — no context switching across tabs.
+- **Strict scope isolation:** Sub-notebooks cannot silently read parent globals or leak temporary variables back out, catching missing imports and hidden-state bugs as you write them.
+- **Composable library (`nbdev`-style):** Each helper lives as a git-clean `.ipynb` under `notebooks/` with its notes, AI prompts, and tests colocated. Toggle SolveIt's **Export** flag (`#| export`) on core cells to compile only the implementation while keeping checks and explorations beside it.
+- **Keep dialogs readable:** Split logic into modular `$folder.name(...)` helpers top-down as you go — or ask SolveIt's AI to refactor existing cells with `&litlib_extract` — instead of refactoring giant notebooks later.
+- **Lightweight contracts & instant debugging:** Inferred signatures and literal keyword defaults (`$scale(xs, factor=2)`), optional runtime input/return type checks (`%return out -> float`), and automatic inline unfold with live inputs bound whenever a function body raises an error.
+- **Built-in discovery & opinionated defaults:** Folder-as-namespace (`notebooks/stats/zscore.ipynb` ↔ `$stats.zscore`), intent search (`$"..."`, `$stats."..."`, `Ctrl+Space`, `&litlib_search`), cleanup (`litlib archive`, `litlib clean`), and `%autoreload 2` + `pycachy` wired safely via `CRAFT.ipynb`.
 
 ---
 
 ## Quickstart (SolveIt)
 
 ```bash
-git clone https://github.com/jprothero/litlib.git
-pip install -e ./litlib
+pip install git+https://github.com/jprothero/litlib.git
 litlib init
 ```
 
-Open any dialog in that folder — `CRAFT.ipynb` automatically loads `%load_ext litlib`, `%autoreload 2`, `pycachy`, and a concise AI guide note so SolveIt knows how to search and compose your `notebooks/` library.
+*(For local development / editable install: `git clone https://github.com/jprothero/litlib.git && pip install -e ./litlib`.)*
+
+Open any SolveIt dialog in that directory. `litlib init` merges 2 tagged cells into `CRAFT.ipynb` (preserving any existing cells you have) to load `%load_ext litlib`, `%autoreload 2`, `pycachy`, and a concise AI guide so SolveIt knows how to search, read, and extract helpers in `notebooks/`.
 
 ---
 
@@ -57,37 +63,56 @@ Open any dialog in that folder — `CRAFT.ipynb` automatically loads `%load_ext 
 
 | Syntax | What it does |
 |---|---|
-| `res = $foo(x)` / `$stats.zscore(xs)` | Run compiled notebook; unfolds inline if missing or on runtime error |
+| `res = $foo(x)` / `$stats.zscore(xs)` | Run compiled notebook; unfolds inline if missing or on body runtime error |
 | `$!foo(x)` | Unfold existing `notebooks/foo.ipynb` (notes, prompts, code) inline to edit |
-| `$"query"` / `$stats."query"` | Search `notebooks/` (or a subfolder) with BM25 + subtoken late-interaction |
+| `$"query"` / `$stats."query"` | Search `notebooks/` (or a subfolder) with BM25 + subtoken MaxSim |
 | `$` / `$stats.` + `Ctrl+Space` | Autocomplete sub-notebook names and folder namespaces in SolveIt |
-| `%return expr` | Save git-clean `.ipynb` (strips code outputs, keeps AI prompts), compile, index, restore parent scope |
-| `%revert` | Undo an active inline edit and restore parent scope + dialog cleanly |
+| `%return expr` / `%return expr -> T` | Validate optional `-> T`, save git-clean `.ipynb`, compile, index, restore scope |
+| `%revert` | Cancel an active inline edit and restore parent scope + dialog cleanly |
+| `&litlib_search` / `&litlib_read` / `&litlib_extract` | SolveIt AI tools to search, inspect, and refactor dialog cells into `$` helpers |
 
 ---
 
 <details>
-<summary><strong>Under the hood &amp; power features</strong></summary>
+<summary><strong>Under the hood, CLI &amp; configuration</strong></summary>
 
-### Multi-`$` Cells &amp; Nested Edits
-- **Multiple `$` calls in one cell** (`a = $step1(x)\nb = $step2(a)` or `$step2($step1(x))`): if `$step1` unfolds, the cell pauses silently (no red traceback), and `%return` automatically resumes the cell right into `$step2`.
-- **Nested `%return $!step2()` chaining:** stepping into `$!step2()` inside `$!step1()` unwinds straight back through `step1` on `%return`, while keeping `$!step2()` intact in `step1.ipynb` (compiled `$step1()` runs `$step2()` normally without unfolding).
+### Signatures, Named Arguments & Type Checks
+- **Zero-boilerplate inputs:** By default (`inputs_style = "meta"`), parameter signatures are inferred from your call and stored in `metadata.litlib.inputs`. When creating a helper or adding parameters via `$!`, positional arguments must be named variables/attributes (not bare literals) or keyword arguments (`factor=2` infers a literal default; `factor=f` stays required).
+- **Explicit overrides:** Add `# inputs: xs: list[float], factor: float = 2.0` (or `%inputs ...`) on line 1 anytime for explicit annotations/defaults.
+- **Runtime contracts:** Bad call-site arguments or input-type mismatches raise a clean `TypeError` (with a `$!` edit tip) *without* unfolding. Return-type violations on `%return expr -> T` raise `TypeError` and keep the frame open; violations during compiled calls auto-unfold inline for debugging.
 
-### Inputs Metadata (Zero Boilerplate)
-- By default (`inputs_style = "meta"`), parameter signatures — including literal keyword defaults like `$scale(xs, factor=2)` — are inferred from your call arguments and stored in `.ipynb` metadata (`metadata["litlib"]["inputs"]`), keeping new sub-notebooks to 3 clean cells.
-- Need explicit defaults or type annotations? Add `# inputs: xs: list[float], scale: float = 1.0` (or `%inputs ...`) in cell 0 anytime — explicit declarations always take precedence, and `$!edit` auto-updates mismatched signatures while preserving matching defaults/types.
+### Multi-`$` Cells & Nested Edits
+- **Multiple `$` calls in one cell** (`a = $step1(x)\nb = $step2(a)` or `$step2($step1(x))`): pauses cleanly on the first unfold and automatically resumes into the next `$` call on `%return`.
+- **Nested `%return $!step2()` chaining:** stepping into `$!step2()` inside `$!step1()` unwinds straight back through `step1` on `%return`, while compiled `$step1()` runs `$step2()` directly without unfolding.
+- **Focus flow:** `Shift+Enter` on a `$` call advances focus to the next cell on `%return`; `Ctrl+Enter` / `Cmd+Enter` stays on the `$` call cell.
 
-### Safe `CRAFT.ipynb` &amp; Upgrades
-- `litlib init` merges just **2 tagged managed cells** into any existing `CRAFT.ipynb` without touching your own cells (and skips `%autoreload` / `enable_cachy` if you already have them).
-- Hand-editing a managed cell automatically opts it out of future overwrites (via `sha256` check); pass `--force-craft` to reset or `--remove-craft` to remove managed cells cleanly.
-- Package upgrades auto-sync unedited managed cells and lazily invalidate compiled/index caches via schema version stamps.
+### Safe `CRAFT.ipynb` & Upgrades
+- `litlib init` merges 2 tagged managed cells into any existing `CRAFT.ipynb` without touching your own cells (skipping `%autoreload` / `enable_cachy` if already present) and appends missing cache entries to `.gitignore`.
+- Hand-editing a managed cell opts it out of future overwrites (via `sha256`); use `--force-craft` to reset or `--remove-craft` to remove managed cells cleanly.
 
-### CLI &amp; Configuration (`.litlib.toml`)
+### CLI & `.litlib.toml`
 - `litlib init [--no-autoreload] [--no-pycachy] [--inputs-style meta|comment|magic] [--verbose]`
 - `litlib search "<query>" [--prefix stats]`
 - `litlib index [--force]`
-- `litlib archive <patterns...> [--restore] [--dry-run] [--force]` — move matching notebooks (globs like `qa/*` or dotted `qa.*`) to `notebooks/_archive/` (any `_`-prefixed folder/file stays private and unindexed) with live-caller warnings
-- `litlib clean [paths...]` — strip volatile code outputs, execution counts, and random cell IDs while keeping AI prompt replies & `litlib` metadata (also runs automatically on `%return`)
-- Live tuning inside a dialog: `%litlib_config inputs_style=comment save=true`
+- `litlib archive <patterns...> [--restore] [--dry-run] [--force]` — move matching notebooks (`qa/*` or `qa.*`) to `notebooks/_archive/` (any `_`-prefixed folder/file stays private and unindexed) with live-caller warnings
+- `litlib clean [paths...]` — strip volatile code outputs, execution counts, and random cell IDs while keeping AI prompt replies & all native SolveIt/`litlib` metadata (also runs automatically on `%return`)
+- Live dialog tuning: `%litlib_config inputs_style=comment save=true`
 
 </details>
+
+---
+
+## Roadmap
+
+- **Local Jupyter / `nbclassic` support:** Auto-detect whether `litlib` is running inside SolveIt or a local notebook server and adapt inline frames accordingly.
+- **Optional semantic search:** Pluggable local late-interaction / neural embeddings alongside BM25 for large notebook libraries.
+- **`litlib promote` / `export`:** Package a `notebooks/` tree into a standalone, pip-installable Python library (with tests) for use outside notebooks.
+- **`litlib docs`:** Generate a clean `nbdev`-style documentation site directly from `notebooks/`.
+
+---
+
+## Contributing & License
+
+Early feedback, bug reports, workflow ideas, and PRs are very welcome — open an [issue](https://github.com/jprothero/litlib/issues) or PR on GitHub.
+
+Licensed under the [Apache License 2.0](./LICENSE).

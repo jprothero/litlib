@@ -897,6 +897,7 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
     from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
     from litlib.cli import _cell_hash, sync_craft_on_load
+    from litlib.config import PACKAGE_VERSION
 
     # 1. Pre-existing user `CRAFT.ipynb` with custom note + custom `%autoreload 2` cell
     proj = tmp_path / "proj"
@@ -923,22 +924,23 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
     assert any("Do not overwrite me!" in s for s in sources)
     assert sum("%autoreload 2" in s for s in sources) == 1  # not duplicated!
     assert any("%load_ext litlib" in s for s in sources)
-    assert any("litlib conventions" in s for s in sources)
+    assert any("litlib (composable sub-notebooks)" in s for s in sources)
+    assert any("&litlib_extract" in s for s in sources)
 
-    # 2. Simulate an older package version (`0.1.0`) in managed cells -> `sync_craft_on_load` auto-updates ONLY unedited managed cells!
+    # 2. Simulate an older package version (`0.0.1`) in managed cells -> `sync_craft_on_load` auto-updates ONLY unedited managed cells!
     #    Also hand-edit the `setup` cell (removing `enable_cachy`) and verify our sha256 eject preserves the hand-edit!
     for c in nb.cells:
         if (c.metadata.get("litlib") or {}).get("managed"):
-            c.metadata["litlib"]["version"] = "0.1.0"
+            c.metadata["litlib"]["version"] = "0.0.1"
             if c.metadata["litlib"]["role"] == "guide":
                 c.source = "OLD OUTDATED GUIDE"
-                c.metadata["litlib"]["sha256"] = _cell_hash(c.source)  # simulates unedited v0.1.0 guide
+                c.metadata["litlib"]["sha256"] = _cell_hash(c.source)  # simulates unedited older guide
             elif c.metadata["litlib"]["role"] == "setup":
                 c.source = "%load_ext litlib  # hand-edited without pycachy"
     write_notebook(nb, craft)
 
     cfg = load_config(proj)
-    assert sync_craft_on_load(proj, cfg, version="0.2.1") == "synced"
+    assert sync_craft_on_load(proj, cfg, version=PACKAGE_VERSION) == "synced"
     nb_after = read_notebook(craft)
     assert any("Do not overwrite me!" in c.source for c in nb_after.cells)
     assert not any("OLD OUTDATED GUIDE" in c.source for c in nb_after.cells)
@@ -951,7 +953,7 @@ def test_managed_craft_merge_upgrade_sync_remove_and_cache_versioning(
     assert "setup" in reinit["craft"]["customized_preserved"]
     assert not any("enable_cachy" in c.source for c in read_notebook(craft).cells)
     # Second sync call is a clean no-op
-    assert sync_craft_on_load(proj, cfg, version="0.2.1") == "ok"
+    assert sync_craft_on_load(proj, cfg, version=PACKAGE_VERSION) == "ok"
 
     # 3. `--remove-craft` removes ONLY managed cells, leaving both user cells untouched!
     assert cli_main(["init", str(proj), "--remove-craft", "--json"]) == 0
@@ -1565,6 +1567,70 @@ def test_dollar_tab_completion_and_ipython_completer(tmp_path: Path) -> None:
             assert list(shell.Completer.completions("$qa.zzz", 7)) == []
     finally:
         unload_ipython_extension(shell)
+
+
+def test_litlib_extract_atomic_refactor_and_rollback(tmp_path: Path) -> None:
+    import asyncio
+
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+    litlib_extract = ip.user_ns["litlib_extract"]
+
+    # Parent dialog has setup cell + 3 cells to refactor + trailing cell
+    m_top = dh.add_msg("raw = [1, -2, 3, -4]", msg_type="code")
+    m1 = dh.add_msg("Filter out non-positive integers.", msg_type="note")
+    m2 = dh.add_msg("positives = [x for x in raw if x > 0]", msg_type="code", output="noisy stdout", exported=1)
+    m3 = dh.add_msg("assert len(positives) >= 0", msg_type="code", exported=0)
+    m_end = dh.add_msg("print(cleaned)", msg_type="code")
+
+    # 1. Extract `[m1, m2, m3]` -> `$stats.clean_pos(raw: list[int]) -> list[int]`
+    summary = asyncio.run(
+        litlib_extract(
+            "stats.clean_pos",
+            [m1, m2, m3],
+            inputs="raw: list[int]",
+            return_expr="positives",
+            return_type="list[int]",
+            assign="cleaned",
+        )
+    )
+    assert "$stats.clean_pos(raw: list[int]) -> list[int]" in summary
+    assert "cleaned = $stats.clean_pos(raw)" in summary
+
+    # Dialog cells `[m1, m2, m3]` were atomically replaced in-place between `m_top` and `m_end`!
+    assert len(dh.msgs) == 3
+    assert dh.msgs[0]["id"] == m_top
+    assert dh.msgs[1]["content"] == "cleaned = $stats.clean_pos(raw)"
+    assert dh.msgs[2]["id"] == m_end
+
+    # Saved `.ipynb` is git-clean, searchable, and immediately callable with selective export & return type!
+    nb = read_notebook(tmp_path / "notebooks" / "stats" / "clean_pos.ipynb")
+    assert nb.metadata["litlib"]["inputs"] == "raw: list[int]"
+    assert [c.id for c in nb.cells] == ["c000", "c001", "c002", "c003"]
+    assert nb.cells[1].outputs == []
+    assert ip.run_cell("$stats.clean_pos([5, -1, 8])") == [5, 8]
+    assert "stats.clean_pos" in ip.user_ns["litlib_search"]("non-positive integers", prefix="stats")
+
+    # 2. Overwrite guard refuses to clobber existing `$stats.clean_pos` unless `overwrite=True`
+    with pytest.raises(FileExistsError):
+        asyncio.run(litlib_extract("stats.clean_pos", [m_top]))
+
+    # 3. SyntaxError rollback: broken code rolls back file creation and leaves dialog cells untouched!
+    m_bad = dh.add_msg("def broken(:\n    pass", msg_type="code")
+    before_len = len(dh.msgs)
+    with pytest.raises(SyntaxError):
+        asyncio.run(litlib_extract("stats.broken_fn", [m_bad], return_expr="1"))
+    assert len(dh.msgs) == before_len
+    assert not (tmp_path / "notebooks" / "stats" / "broken_fn.ipynb").exists()
+
+    # 4. Managed `CRAFT.ipynb` guide exposes `&litlib_extract` and omits raw `view_dlg`
+    from litlib.cli import init_workspace
+    init_workspace(tmp_path)
+    craft_txt = "\n".join(c.source for c in read_notebook(tmp_path / "CRAFT.ipynb").cells)
+    assert "&litlib_extract" in craft_txt and "&litlib_search" in craft_txt and "&litlib_read" in craft_txt
+    assert "view_dlg" not in craft_txt
+
+    unload_ipython_extension(ip)
+
 
 
 

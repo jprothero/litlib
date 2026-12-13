@@ -64,6 +64,7 @@ def _is_ipython_internal_key(key: str) -> bool:
         "__litlib__",
         "litlib_search",
         "litlib_read",
+        "litlib_extract",
     }
 
 
@@ -813,7 +814,7 @@ class LitlibRuntime:
         if self.ip is None:
             return
         self._baseline_keys = set(self.ip.user_ns.keys())
-        self._baseline_keys.update({"__litlib__", "litlib_search", "litlib_read"})
+        self._baseline_keys.update({"__litlib__", "litlib_search", "litlib_read", "litlib_extract"})
 
     def register_post_run_hook(self) -> None:
         if self.ip is None or self._post_run_registered:
@@ -1858,3 +1859,102 @@ class LitlibRuntime:
     def revert(self) -> _LitlibCard:
         """Sync `%revert` for non-top-level code; top-level cells await `arevert()`."""
         return _run_now(self.arevert())
+
+    # ------------------------------------------------------------------
+    # Atomic AI / user refactoring: extract dialog cells -> `$name(...)`
+    # ------------------------------------------------------------------
+
+    async def aextract(
+        self,
+        name: str,
+        msg_ids: list[str] | str,
+        *,
+        inputs: str = "",
+        return_expr: str = "",
+        return_type: str = "",
+        assign: str = "",
+        call_args: str = "",
+        note: str = "",
+        replace: bool = True,
+        overwrite: bool = False,
+    ) -> str:
+        """Extract existing dialog messages into a git-clean compiled sub-notebook and replace them with `$name(...)`.
+
+        Validates syntax and compiles BEFORE touching the current dialog, so errors never delete user cells.
+        """
+        if not self.dh.available:
+            raise RuntimeError("litlib_extract requires SolveIt's dialoghelper to read/update dialog messages.")
+
+        raw_ids = [s.strip() for s in (msg_ids.split(",") if isinstance(msg_ids, str) else msg_ids) if str(s).strip()]
+        if not raw_ids:
+            raise ValueError("litlib_extract: `msg_ids` must contain at least one message id.")
+
+        nb_path, call_name = resolve_notebook_path(
+            name,
+            self.root_dir,
+            notebooks_dir=self.config.notebooks_dir,
+            current_dialog=self._current_dialog_path(),
+        )
+        if nb_path.is_file() and not overwrite:
+            raise FileExistsError(
+                f"Sub-notebook `${call_name}` already exists; pass `overwrite=True` or edit it with `$!{call_name}(...)`."
+            )
+
+        all_msgs = await self.dh.find_msgs()
+        by_id = {str(m.get("id") or ""): m for m in all_msgs if m.get("id")}
+        missing = [mid for mid in raw_ids if mid not in by_id]
+        if missing:
+            raise ValueError(f"litlib_extract: message id(s) not found in current dialog: {', '.join(missing)}")
+
+        # Preserve natural dialog order for the selected messages
+        wanted = set(raw_ids)
+        ordered_msgs = [m for m in all_msgs if str(m.get("id") or "") in wanted]
+        ordered_ids = [str(m["id"]) for m in ordered_msgs]
+
+        # Build clean sub-notebook message list
+        nb_msgs: list[dict[str, Any]] = []
+        if note.strip():
+            nb_msgs.append({"msg_type": "note", "content": note.strip()})
+        has_return = False
+        for m in ordered_msgs:
+            content = str(m.get("content") or "")
+            if m.get("msg_type", "code") == "code":
+                for ln in content.splitlines():
+                    if parse_return_line(ln) is not None:
+                        has_return = True
+                        break
+            nb_msgs.append(dict(m))
+
+        clean_ret_type = return_type.strip()
+        if not has_return:
+            ret_expr = return_expr.strip() or "None"
+            ret_line = f"%return {ret_expr} -> {clean_ret_type}" if clean_ret_type else f"%return {ret_expr}"
+            nb_msgs.append({"msg_type": "code", "content": ret_line})
+
+        clean_inputs = inputs.strip()
+        parsed_in = parse_inputs_spec(clean_inputs, style="meta")
+
+        # Validate & compile BEFORE mutating the dialog (rolling back `nb_path` on any SyntaxError)
+        prev_bytes = nb_path.read_bytes() if nb_path.is_file() else None
+        nb = messages_to_notebook(nb_msgs, inputs_spec=clean_inputs)
+        write_notebook(nb, nb_path)
+        try:
+            compile_notebook(nb_path, self.root_dir, notebooks_dir=self.config.notebooks_dir, force=True)
+        except Exception:
+            if prev_bytes is not None:
+                nb_path.write_bytes(prev_bytes)
+            else:
+                nb_path.unlink(missing_ok=True)
+            raise
+        self.index.index_notebook(nb_path, force=True)
+
+        args_part = call_args.strip() if call_args.strip() else ", ".join(p.name for p in parsed_in.params)
+        call_expr = f"${call_name}({args_part})"
+        call_line = f"{assign.strip()} = {call_expr}" if assign.strip() else call_expr
+        sig_disp = parsed_in.signature_str() + (f" -> {clean_ret_type}" if clean_ret_type else "")
+
+        if replace:
+            await self.dh.add_msg(call_line, msg_type="code", msgid=ordered_ids[0], position="before")
+            await self.dh.del_msgs(ordered_ids)
+            return f"Extracted {len(ordered_ids)} cell(s) -> `${call_name}{sig_disp}` and replaced with `{call_line}`."
+        return f"Extracted {len(ordered_ids)} cell(s) -> `${call_name}{sig_disp}` (call with `{call_line}`)."
