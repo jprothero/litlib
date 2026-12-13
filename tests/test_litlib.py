@@ -1,4 +1,4 @@
-"""Comprehensive unit tests for `litlib` (transform, compiler, index, Mode A runtime, CLI)."""
+"""Comprehensive unit tests for `litlib` (transform, compiler, index, inline runtime, CLI)."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from litlib.transform import parse_inputs_cell, parse_return_line
 
 
 # ---------------------------------------------------------------------------
-# Faithful mock SolveIt `dialoghelper.core` + IPython shell for Mode A tests
+# Faithful mock SolveIt `dialoghelper.core` + IPython shell for inline frame tests
 # ---------------------------------------------------------------------------
 
 
@@ -411,7 +411,7 @@ def test_bm25_subtoken_maxsim_search_and_prefix_filtering(tmp_path: Path) -> Non
 
 
 # ---------------------------------------------------------------------------
-# 4. Full Mode A Inline Lifecycle Tests (Mock SolveIt + IPython)
+# 4. Full Inline Frame Lifecycle Tests (Mock SolveIt + IPython)
 # ---------------------------------------------------------------------------
 
 
@@ -426,7 +426,7 @@ def _setup_mock_solveit(tmp_path: Path, **cfg_kwargs: Any) -> tuple[MockIPython,
     return ip, dh, rt
 
 
-def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_path: Path) -> None:
+def test_inline_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_path: Path) -> None:
     ip, dh, rt = _setup_mock_solveit(tmp_path, on_return="collapse")
 
     # Parent dialog has context note + user variables
@@ -435,7 +435,7 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     dh.current_id = m_setup
     ip.run_cell("parent_secret = 999\nraw = [1, -2, 3, -4]")
 
-    # 1. Run `cleaned = $clean_pos(raw)` -> unfolds inline Mode A frame
+    # 1. Run `cleaned = $clean_pos(raw)` -> unfolds inline frame
     m_call = dh.add_msg("cleaned = $clean_pos(raw)", msg_type="code")
     dh.current_id = m_call
     ip.run_cell("cleaned = $clean_pos(raw)")
@@ -525,7 +525,7 @@ def test_mode_a_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     unload_ipython_extension(ip)
 
 
-def test_mode_a_auto_unfold_on_error_including_nested_calls(tmp_path: Path) -> None:
+def test_inline_auto_unfold_on_error_including_nested_calls(tmp_path: Path) -> None:
     ip, dh, rt = _setup_mock_solveit(tmp_path)
 
     # Create `$inner(n)` that fails on 0, and `$outer(n)` that calls `$inner(n)`
@@ -643,7 +643,7 @@ def test_cli_init_craft_notebook_and_flags(tmp_path: Path, capsys: pytest.Captur
 
 
 def test_async_dialoghelper_bridge_unwraps_via_run_sync(tmp_path: Path) -> None:
-    """Verify `async def` `dialoghelper.core` APIs: Mode A frames await them; sync `search()` links unwrap via `run_sync`."""
+    """Verify `async def` `dialoghelper.core` APIs: inline frames await them; sync `search()` links unwrap via `run_sync`."""
     import asyncio
 
     inner = MockDialogHelper()

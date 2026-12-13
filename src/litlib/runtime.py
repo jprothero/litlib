@@ -1,4 +1,4 @@
-"""Mode A inline runtime: strict `ip.user_ns` frame stack, `dialoghelper` bridge, and error auto-unfold."""
+"""Inline sub-notebook runtime: strict `ip.user_ns` frame stack, `dialoghelper` bridge, and error auto-unfold."""
 
 from __future__ import annotations
 
@@ -189,7 +189,7 @@ def _run_now(coro: Any) -> Any:
 
 
 class _LitlibCard:
-    """Compact inline HTML banner returned when entering/exiting a Mode A frame."""
+    """Compact inline HTML banner returned when entering/exiting an inline frame."""
 
     def __init__(self, title: str, detail: str = "", *, tone: str = "indigo", traceback_text: str = "") -> None:
         self.title = title
@@ -608,7 +608,7 @@ class DialogHelperBridge:
 
 @dataclass
 class ActiveFrame:
-    """State for one active Mode A inline sub-notebook frame."""
+    """State for one active inline sub-notebook frame."""
 
     frame_id: str
     call_name: str
@@ -645,7 +645,7 @@ class ActiveFrame:
 
 
 class LitlibRuntime:
-    """Core SolveIt Mode A runtime bound as `__litlib__` in the IPython kernel."""
+    """Core SolveIt inline runtime bound as `__litlib__` in the IPython kernel."""
 
     def __init__(
         self,
@@ -683,7 +683,7 @@ class LitlibRuntime:
             self._pause_exc_registered = True
 
     def snapshot_baseline_ns(self) -> None:
-        """Record all pre-existing SolveIt + IPython namespace keys so Mode A frames preserve them."""
+        """Record all pre-existing SolveIt + IPython namespace keys so inline frames preserve them."""
         if self.ip is None:
             return
         self._baseline_keys = set(self.ip.user_ns.keys())
@@ -839,7 +839,7 @@ class LitlibRuntime:
         explicit_edit: bool = False,
         call_name: str = "",
     ) -> tuple[dict[str, Any], str, bool]:
-        """Bind call arguments into `(inputs_dict, inputs_spec_str, sig_changed)` for Mode A unfolding."""
+        """Bind call arguments into `(inputs_dict, inputs_spec_str, sig_changed)` for inline unfolding."""
         kw_literal_set = set(kw_literals)
         if existing_inputs is not None and existing_inputs.params:
             # Build a real Python signature so positional/keyword/default binding matches Python exactly
@@ -1095,7 +1095,7 @@ class LitlibRuntime:
         _kw_literals: tuple[str, ...] = (),
         **kwargs: Any,
     ) -> Any:
-        """Execute `$name(...)` via its compiled module; raise `_LitlibPendingUnfold` when Mode A must unfold.
+        """Execute `$name(...)` via its compiled module; raise `_LitlibPendingUnfold` when it must unfold inline.
 
         Never touches `dialoghelper` (compiled modules call this synchronously); top-level `acall()` performs the unfold.
         """
@@ -1106,7 +1106,7 @@ class LitlibRuntime:
             current_dialog=self._current_dialog_path(),
         )
 
-        # 1. Explicit edit (`$!name(...)`) or missing notebook -> Mode A inline unfold
+        # 1. Explicit edit (`$!name(...)`) or missing notebook -> inline unfold
         if _edit or not nb_path.is_file():
             raise _LitlibPendingUnfold(
                 call_name,
@@ -1174,7 +1174,7 @@ class LitlibRuntime:
         _kw_literals: tuple[str, ...] = (),
         **kwargs: Any,
     ) -> Any:
-        """Top-level `$name(...)`: run `call()`, unfolding Mode A inline on the kernel's own loop when it must."""
+        """Top-level `$name(...)`: run `call()`, unfolding inline on the kernel's own loop when it must."""
         if self._replay_return_values and self.dh.available:
             _, resolved_name = resolve_notebook_path(
                 name,
@@ -1234,7 +1234,7 @@ class LitlibRuntime:
             return card
 
     # ------------------------------------------------------------------
-    # Mode A: Strict Scope Push + Inline Unfold
+    # Strict Scope Push + Inline Unfold
     # ------------------------------------------------------------------
 
     def _push_strict_ns(self, inputs_bound: dict[str, Any]) -> dict[str, Any]:
@@ -1554,7 +1554,7 @@ class LitlibRuntime:
         return_type: str | None = None,
         _return_msgid: str | None = None,
     ) -> Any:
-        """Finish the active Mode A frame: validate `-> T`, save `.ipynb`, compile, index, restore parent RAM, fold/delete."""
+        """Finish the active inline frame: validate `-> T`, save `.ipynb`, compile, index, restore parent RAM, fold/delete."""
         if not self._frame_stack:
             return value
 
@@ -1684,7 +1684,7 @@ class LitlibRuntime:
         return _run_now(self.aemit(value, on_return=on_return, return_type=return_type))
 
     async def arevert(self) -> _LitlibCard:
-        """Undo an active Mode A frame back to its exact previous state (works in-memory AND after a kernel restart)."""
+        """Undo an active inline frame back to its exact previous state (works in-memory AND after a kernel restart)."""
         if self._frame_stack:
             frame = self._frame_stack.pop()
             if frame.caller_msgid:

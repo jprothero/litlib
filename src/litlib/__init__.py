@@ -60,7 +60,7 @@ def _reload_submodules() -> None:
 
 
 def load_ipython_extension(ip: Any) -> LitlibRuntime:
-    """Register `$` / `$!` / `$"..."` / `%return` / `%revert` transform, Mode A runtime, and `&litlib_*` AI tools."""
+    """Register `$` / `$!` / `$"..."` / `%return` / `%revert` transform, inline runtime, and `&litlib_*` AI tools."""
     global _RELOAD_ON_NEXT_LOAD
     if _RELOAD_ON_NEXT_LOAD:
         _RELOAD_ON_NEXT_LOAD = False
@@ -113,7 +113,7 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
     ip.user_ns["__litlib__"] = rt
     ip.user_ns["litlib_search"] = litlib_search
     ip.user_ns["litlib_read"] = litlib_read
-    # Re-snapshot baseline AFTER injecting our globals so strict Mode A isolation preserves them
+    # Re-snapshot baseline AFTER injecting our globals so strict frame isolation preserves them
     rt.snapshot_baseline_ns()
 
     # Auto-sync managed CRAFT.ipynb cells on version upgrade; gently notify if workspace isn't initialized yet
