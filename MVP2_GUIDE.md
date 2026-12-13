@@ -1,0 +1,106 @@
+# `litlib` MVP2 Guide — Export, Publish, Docs, & Self-Hosting
+
+This private staging repo (`jprothero/litlib-dev`) is your scratchpad for building MVP2 features directly inside **SolveIt** — starting with **`litlib export`** and culminating in **self-hosting `litlib` itself from `litlib` notebooks**.
+
+---
+
+## North Star Goal
+
+Build `notebooks/litlib/...` inside SolveIt so that:
+```bash
+litlib export litlib --out ./stage1_out   # or into the target repo
+```
+generates a clean, standalone Python package (`src/litlib/*.py`) that:
+1. Overwrites **only** exported/managed package files (leaving hand-maintained files like `README.md`, `LICENSE`, `.github/`, and custom `pyproject.toml` tweaks intact).
+2. Passes the full existing `tests/test_litlib.py` suite (24+ tests).
+3. Can export **itself** identically (Stage-1 == Stage-2 fixed point).
+
+---
+
+## Git & Branch Workflow (Private WIP → Public PR)
+
+- **`origin`** = `https://github.com/jprothero/litlib-dev.git` *(private — push all WIP notebooks, experiments, and `mvp2` commits here)*
+- **`upstream`** = `https://github.com/jprothero/litlib.git` *(public — keep `main` here clean)*
+
+```bash
+# Pull latest public changes into your private mirror
+git fetch upstream
+git checkout main && git merge --ff-only upstream/main && git push origin main
+git checkout mvp2 && git rebase main
+
+# When a feature is clean, tested, and ready to go public:
+git checkout -b feat/litlib-export upstream/main
+# (cherry-pick or copy only the clean feature commits/files)
+git push upstream feat/litlib-export
+# Open PR on https://github.com/jprothero/litlib
+```
+
+---
+
+## Codebase Map (`src/litlib/`)
+
+Everything currently lives in 7 small, dependency-layered modules (~4,972 lines total):
+
+| Module | Lines | Depends On | Key Entry Points & What to Look At |
+|---|---:|---|---|
+| `config.py` | 101 | *(none)* | `PACKAGE_VERSION`, `LitlibConfig`, `detect_workspace_root`, `load_config`, `save_config` |
+| `transform.py` | 696 | *(none)* | `transform_source`, `ipython_input_transformer`, `parse_inputs_spec`, `parse_inputs_cell`, `parse_return_line`, `format_call_snippet`, `_strip_call_arg_annotations`, `_scan_call_return_type` |
+| `resolver.py` | 712 | `transform` | `resolve_notebook_path`, `iter_notebooks`, `messages_to_notebook`, `clean_notebook`, `extract_notebook_signature`, `compile_notebook`, `archive_notebooks`, `restore_notebooks` |
+| `index.py` | 463 | `resolver`, `transform` | `NotebookIndex`, `SearchResults`, BM25 + subtoken MaxSim scoring, `read_subnotebook_markdown` |
+| `cli.py` | 499 | `config`, `resolver`, `index` | `init_workspace`, `merge_craft_notebook`, `sync_craft_on_load`, `ensure_gitignore`, `build_parser`, `main` |
+| `runtime.py` | 2,304 | all above | `DialogHelperBridge` (SolveIt comms/JS), `ActiveFrame`, `LitlibRuntime` (strict scope push/pop, call-boundary & `%return` type checks, `$` / `$!` unfold & replay, `$` autocomplete, `aextract`) |
+| `__init__.py` | 197 | `runtime`, `cli` | `load_ipython_extension`, `unload_ipython_extension`, `litlib_search`, `litlib_read`, `litlib_extract` |
+
+**Tests:** `tests/test_litlib.py` (24 tests covering transform, compiler, index, mock SolveIt inline runtime, CLI, `CRAFT.ipynb`, `&litlib_extract`, and inline call-site typing). Run anytime with:
+```bash
+pytest -q
+```
+
+---
+
+## Ordered MVP2 Milestones
+
+### Milestone 1 — `litlib export <namespace> --out <dir>`
+Start here! You already have half the machinery in `resolver.py` (`iter_notebooks`, `clean_notebook`, `_cell_is_exported`, `extract_notebook_signature`, `compile_notebook`).
+
+**What to design & build:**
+1. **Clean + normalize first:** Run `clean_notebook` (or read cleanly) on all non-`_` notebooks under `notebooks/<namespace>/`.
+2. **Standalone zero-`litlib` codegen:**
+   - **Single-function `$` notebooks** (has `%return`): export as a clean Python function `def <name>(<inputs>) -> <ret>:` (not `_litlib_entry`), rewriting internal `$ns.helper(...)` calls into real Python imports (`from <pkg>.<submod> import helper`) instead of `__litlib__.call(...)`!
+   - **Hybrid multi-export module notebooks** (no `%return`, uses `#| export` cells with top-level `class` / `def`): export exported cells verbatim into `<module>.py` (great for stateful classes like `LitlibRuntime` / `DialogHelperBridge`), still rewriting any internal `$` calls cleanly.
+   - **Folder → package layout:** Decide cleanly whether `notebooks/pkg/foo.ipynb` → `src/pkg/foo.py` (with `pkg/__init__.py` re-exporting public functions) or rolling up a subfolder `notebooks/pkg/transform/*.ipynb` into `src/pkg/transform.py`.
+3. **Safe target-repo overwrite:**
+   - Stamp exported `.py` files with a header (`# Auto-exported by litlib from notebooks/... — do not edit by hand`).
+   - Only overwrite/prune files carrying that header (never clobber hand-written `README.md`, `LICENSE`, `.github/`, or custom `pyproject.toml`).
+   - If `--out` is a fresh directory (or missing `pyproject.toml`), scaffold a minimal `pyproject.toml` + `src/<pkg>/__init__.py`.
+4. **First smoke test:** Create a tiny 3-notebook `notebooks/toy/` library (one helper calling another `$toy.helper(...)` + types + `#| export` vs scratch cells), run `litlib export toy --out /tmp/toy_pkg`, and `pip install /tmp/toy_pkg && python -c "import toy; ..."` with **no `litlib` import at runtime**.
+
+### Milestone 2 — Self-Host `litlib` Bottom-Up
+Rewrite `litlib` as notebooks under `notebooks/litlib/` in strict **leaf-to-root dependency order** so every module can be tested against `tests/test_litlib.py` immediately:
+1. `config` *(101 lines — zero internal deps; easiest first win!)*
+2. `transform` *(696 lines — pure functions, zero internal deps; great test of `$` helper composition)*
+3. `resolver` *(712 lines — depends on `transform`)*
+4. `index` *(463 lines — depends on `resolver`, `transform`)*
+5. `cli` *(499 lines — depends on `config`, `resolver`, `index`)*
+6. `runtime` *(2,304 lines — good chance to split cleanly into `bridge`, `typing`, `completer`, `frames`, `extract`!)*
+7. `__init__` *(197 lines — extension loader)*
+
+**Bootstrap safety rule:** Never overwrite the live editable `src/litlib/` driving your SolveIt kernel without testing first! Export to `./stage1_out`, run `PYTHONPATH=./stage1_out/src pytest tests/test_litlib.py -q`, and only copy/export into `./src/litlib/` on a clean git commit once Stage-1 passes all tests.
+
+### Milestone 3 — `litlib publish <namespace>`
+Builds directly on `litlib export`:
+- Runs `litlib export` + `pytest` gate.
+- Optional `--create-repo` (`gh repo create`) to initialize/push a standalone GitHub repo.
+- Optional `--pypi` to scaffold `.github/workflows/ci.yml` + `.github/workflows/publish.yml` (OIDC Trusted Publishing) and print the 5 PyPI Pending Publisher fields.
+
+### Milestone 4 — `litlib docs <namespace> --out <dir>`
+Generate clean `nbdev`-style static docs directly from `notebooks/<namespace>/`:
+- Pull Markdown notes, signatures + type annotations (`extract_notebook_signature`), exported code/docstrings, and cross-notebook `$` call links.
+- Emit clean static Markdown (MkDocs / Quarto / GitHub Pages ready) or zero-dependency static HTML.
+
+---
+
+## Tips for Driving Development Inside SolveIt
+- **Use an editable install (`pip install -e .`)** so `%autoreload 2` picks up `src/litlib/*.py` edits immediately.
+- **Keep exploratory dialogs out of `notebooks/`** (put dev/scratch dialogs in the repo root or under `notebooks/_scratch/` so `_`-prefixed folders never pollute `$` search or `litlib export`).
+- **Lean on `&litlib_extract`** as you prototype `export` / `docs` helpers inside SolveIt dialogs — dogfood the exact workflow you're building!
