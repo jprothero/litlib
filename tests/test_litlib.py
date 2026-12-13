@@ -1648,10 +1648,12 @@ def test_caller_output_preserved_on_replay_print_and_bare_expr(tmp_path: Path) -
     ip.run_cell("%return (x, x * 2)")
 
     caller_after = dh.read_msgid(m_call)
-    assert caller_after is not None and caller_after.get("output") == "pair=3,6\n"
+    assert caller_after is not None
+    out1 = json.loads(caller_after.get("output") or "[]")
+    assert out1 == [{"output_type": "stream", "name": "stdout", "text": "pair=3,6\n"}]
     assert ip.user_ns["a"] == 3 and ip.user_ns["b"] == 6
 
-    # 2. Bare `$inc(x)` expression (no assignment) -> `repr(value)` lands in caller cell's `output`!
+    # 2. Bare `$inc(x)` expression (no assignment) -> Jupyter `execute_result` lands in caller cell's `output`!
     m_bare = dh.add_msg("$inc(x)", msg_type="code")
     dh.current_id = m_bare
     ip.run_cell("$inc(x)")
@@ -1661,7 +1663,10 @@ def test_caller_output_preserved_on_replay_print_and_bare_expr(tmp_path: Path) -
     ip.run_cell("%return x + 1")
 
     bare_after = dh.read_msgid(m_bare)
-    assert bare_after is not None and bare_after.get("output") == "4"
+    assert bare_after is not None
+    out2 = json.loads(bare_after.get("output") or "[]")
+    assert out2[0]["output_type"] == "execute_result"
+    assert out2[0]["data"]["text/plain"] == "4"
 
     unload_ipython_extension(ip)
 

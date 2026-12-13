@@ -1806,14 +1806,27 @@ class LitlibRuntime:
                                 self._replay_return_values.pop(k, None)
                             replayed_out = out_buf.getvalue()
                             if replayed_out and frame.caller_msgid:
-                                await self.dh.update_msg(frame.caller_msgid, output=replayed_out)
+                                out_payload = json.dumps(
+                                    [{"output_type": "stream", "name": "stdout", "text": replayed_out}]
+                                )
+                                await self.dh.update_msg(frame.caller_msgid, output=out_payload)
                             await _focus_after_caller()
                         return
                     await self.dh.run_cells(frame.caller_msgid)
             elif frame.caller_msgid:
                 # For bare `$fn(...)` expressions (no assignment), display `repr(value)` in the caller's output.
                 if frame.assign_target is None and value is not None:
-                    await self.dh.update_msg(frame.caller_msgid, output=repr(value))
+                    out_payload = json.dumps(
+                        [
+                            {
+                                "output_type": "execute_result",
+                                "data": {"text/plain": repr(value)},
+                                "metadata": {},
+                                "execution_count": None,
+                            }
+                        ]
+                    )
+                    await self.dh.update_msg(frame.caller_msgid, output=out_payload)
                 # Advance focus to the cell right after the completed `$` call (Shift+Enter flow),
                 # falling back to `caller_msgid` only if it is the last cell in the dialog.
                 await _focus_after_caller()
