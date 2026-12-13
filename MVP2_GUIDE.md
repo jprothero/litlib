@@ -41,19 +41,22 @@ git push upstream feat/litlib-export
 
 > **Read [`LITLIB_SPEC.md`](./LITLIB_SPEC.md) first** — it captures every `$` syntax rule, on-disk schema, CLI command, `&litlib_*` AI tool, and module I/O contract in ~2k tokens. Only open raw `src/litlib/<mod>.py` files *inside* an unfolded `$` frame when actively editing that module.
 
-Everything currently lives in 7 small, dependency-layered modules:
+Everything currently lives in 10 small, dependency-layered modules:
 
-| Module | Lines | Depends On | Key Entry Points & What to Look At |
-|---|---:|---|---|
-| `config.py` | 101 | *(none)* | `PACKAGE_VERSION`, `LitlibConfig`, `detect_workspace_root`, `load_config`, `save_config` |
-| `transform.py` | 696 | *(none)* | `transform_source`, `ipython_input_transformer`, `parse_inputs_spec`, `parse_inputs_cell`, `parse_return_line`, `format_call_snippet`, `_strip_call_arg_annotations`, `_scan_call_return_type` |
-| `resolver.py` | 712 | `transform` | `resolve_notebook_path`, `iter_notebooks`, `messages_to_notebook`, `clean_notebook`, `extract_notebook_signature`, `compile_notebook`, `archive_notebooks`, `restore_notebooks` |
-| `index.py` | 463 | `resolver`, `transform` | `NotebookIndex`, `SearchResults`, BM25 + subtoken MaxSim scoring, `read_subnotebook_markdown` |
-| `cli.py` | 499 | `config`, `resolver`, `index` | `init_workspace`, `merge_craft_notebook`, `sync_craft_on_load`, `ensure_gitignore`, `build_parser`, `main` |
-| `runtime.py` | 2,304 | all above | `DialogHelperBridge` (SolveIt comms/JS), `ActiveFrame`, `LitlibRuntime` (strict scope push/pop, call-boundary & `%return` type checks, `$` / `$!` unfold & replay, `$` autocomplete, `aextract`) |
-| `__init__.py` | 197 | `runtime`, `cli` | `load_ipython_extension`, `unload_ipython_extension`, `litlib_search`, `litlib_read`, `litlib_extract` |
+| Module | Depends On | Key Entry Points & What to Look At |
+|---|---|---|
+| `config.py` | *(none)* | `PACKAGE_VERSION`, `LitlibConfig`, `detect_workspace_root`, `load_config`, `save_config` |
+| `transform.py` | *(none)* | `transform_source`, `ipython_input_transformer`, `$` / `$.` / `$!` / `$?` / `$!?`, inline types |
+| `resolver.py` | `transform` | `resolve_notebook_path`, `resolve_relative_prefix`, `iter_notebooks`, `iter_prefix_notebooks`, `clean_notebook`, `compile_notebook`, `archive_notebooks`, `move_notebooks` |
+| `index.py` | `resolver`, `transform` | `NotebookIndex`, `SearchResults`, BM25 + subtoken MaxSim scoring, opt-in `$_prefix."q"` |
+| `exporter.py` | `resolver`, `transform` | `AUTO_EXPORT_MARKER`, `export_namespace` (pure-`$` functions + hoisted classes, zero `litlib` dep) |
+| `docs.py` | `resolver`, `transform` | `render_namespace_spec`, `sync_spec_file` (`--check`), `build_docs` (GitHub Pages HTML), `preview_docs`, `create_fasthtml_app` |
+| `publisher.py` | `exporter`, `docs` | `publish_namespace` (export + docs + pytest gate + CI/PyPI OIDC/Pages workflows + `gh repo create`) |
+| `cli.py` | all above | `init_workspace`, `merge_craft_notebook`, `build_parser`, `main` (`init`, `search`, `index`, `clean`, `archive`, `mv`, `export`, `docs`, `publish`) |
+| `runtime.py` | all above | `DialogHelperBridge`, `ActiveFrame`, `LitlibRuntime`, built-in `$_litlib.*`, `$?`/`$!?` AI scratchpad + caching |
+| `__init__.py` | all above | `load_ipython_extension`, `unload_ipython_extension`, `&litlib_*` aliases |
 
-**Tests:** `tests/test_litlib.py` (24 tests covering transform, compiler, index, mock SolveIt inline runtime, CLI, `CRAFT.ipynb`, `&litlib_extract`, and inline call-site typing). Run anytime with:
+**Tests:** `tests/test_litlib.py` (32 tests covering transform, compiler, index, mock SolveIt inline runtime, CLI, `CRAFT.ipynb`, `&litlib_extract`, `&litlib_mv`, inline call-site typing, explicit `$.` relative syntax, `$?`/`$!?` AI scratchpad caching, pure-`$` export, docs/spec sync, publish, and built-in `$_litlib.*`). Run anytime with:
 ```bash
 pytest -q
 ```

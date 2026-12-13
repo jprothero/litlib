@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import hashlib
 import html
 import inspect
 import io
@@ -12,6 +13,7 @@ import json
 import math
 import os
 import re
+import time
 import traceback
 import typing
 import uuid
@@ -20,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from litlib.config import LitlibConfig, detect_workspace_root, load_config, save_config
-from litlib.index import NotebookIndex, SearchResults, read_subnotebook_markdown
+from litlib.index import IndexedEntry, NotebookIndex, SearchResults, _subtokenize, read_subnotebook_markdown
 from litlib.resolver import (
     call_name_from_path,
     compile_notebook,
@@ -528,6 +530,22 @@ class DialogHelperBridge:
             return None
 
 
+class _LitlibAnswer(str):
+    """Approved Markdown answer returned by `$?"..."` (behaves as a `str` and renders cleanly as Markdown)."""
+
+    def __new__(cls, text: str, *, cached: bool = False, cache_key: str = "") -> _LitlibAnswer:
+        obj = super().__new__(cls, text)
+        obj.cached = cached  # type: ignore[attr-defined]
+        obj.cache_key = cache_key  # type: ignore[attr-defined]
+        return obj
+
+    def _repr_markdown_(self) -> str:
+        body = str(self)
+        if getattr(self, "cached", False):
+            return f"{body}\n\n---\n<sub>⚡ cached `$?` result (`{getattr(self, 'cache_key', '')}`) — re-run with `$!?\"...\"` to re-query</sub>"
+        return body
+
+
 @dataclass
 class ActiveFrame:
     """State for one active inline sub-notebook frame."""
@@ -549,6 +567,10 @@ class ActiveFrame:
     raw_call_name: str = ""
     had_inputs_cell: bool = False
     return_type: str | None = None
+    is_ai_scratch: bool = False
+    ai_prompt: str = ""
+    ai_context_hash: str = ""
+    ai_cache_key: str = ""
 
     def to_checkpoint(self) -> dict[str, Any]:
         return {
@@ -567,6 +589,10 @@ class ActiveFrame:
             "raw_call_name": self.raw_call_name,
             "had_inputs_cell": self.had_inputs_cell,
             "return_type": self.return_type,
+            "is_ai_scratch": self.is_ai_scratch,
+            "ai_prompt": self.ai_prompt,
+            "ai_context_hash": self.ai_context_hash,
+            "ai_cache_key": self.ai_cache_key,
         }
 
 
@@ -648,6 +674,8 @@ class LitlibRuntime:
                     call_name_from_path(p, self.root_dir, self.config.notebooks_dir)
                     for p in iter_prefix_notebooks(self.root_dir, prefix_ns, self.config.notebooks_dir)
                 ]
+                if prefix_ns == "_litlib":
+                    candidate_names.extend(f"_litlib.{k}" for k in self._BUILTIN_LITLIB_SPECS)
             else:
                 candidate_names = list(self.index.entries)
             for cname in candidate_names:
@@ -825,6 +853,103 @@ class LitlibRuntime:
             save_config(self.config, self.root_dir)
         return self.config.as_dict()
 
+    # Built-in `$_litlib.*` system commands (unified `$` interface for humans and AI)
+    _BUILTIN_LITLIB_SPECS: dict[str, tuple[str, str]] = {
+        "search": ("(query: str, prefix: str = '', top_k: int = 6)", "Search sub-notebooks under notebooks/ by intent or prefix."),
+        "read": ("(name: str)", "Read a sub-notebook as clean Markdown (notes, signature, exported & scratch code)."),
+        "extract": ("(name: str, msg_ids: list[str] | str, inputs: str = '', return_expr: str = '', return_type: str = '', assign: str = '', note: str = '')", "Atomically extract dialog cells into a compiled $name(...) sub-notebook."),
+        "mv": ("(src: str, dst: str, dry_run: bool = False, force: bool = False)", "Move/rename a sub-notebook or folder, rewriting $ callers and refreshing the index."),
+        "archive": ("(patterns: list[str] | str, restore: bool = False, dry_run: bool = False, force: bool = False)", "Archive matching notebooks into notebooks/_archive/ (or restore=True to bring back)."),
+        "clean": ("(paths: list[str] | None = None)", "Strip volatile outputs/metadata from notebooks while preserving SolveIt & litlib metadata."),
+        "export": ("(namespace: str, out_dir: str, force: bool = False, dry_run: bool = False)", "Export notebooks/<namespace>/ into a standalone zero-litlib Python package."),
+        "docs": ("(namespace: str, out_dir: str | None = None, spec_out: str | None = None, check: bool = False)", "Preview live HTML docs in SolveIt, build GitHub Pages HTML, or sync/check Markdown spec."),
+        "publish": ("(namespace: str, out_dir: str, with_docs: bool = True, pypi: bool = False, run_tests: bool = False, create_repo: str | None = None, force: bool = False, dry_run: bool = False)", "Export package + build docs + optional pytest gate + CI/PyPI/Pages workflows + GitHub repo."),
+    }
+
+    @classmethod
+    def _builtin_litlib_entries(cls) -> list[IndexedEntry]:
+        entries: list[IndexedEntry] = []
+        for cmd, (sig, desc) in cls._BUILTIN_LITLIB_SPECS.items():
+            cname = f"_litlib.{cmd}"
+            entries.append(
+                IndexedEntry(
+                    call_name=cname,
+                    rel_path=f"builtin/{cmd}",
+                    signature=sig,
+                    lead=desc,
+                    content_hash="builtin",
+                    name_tokens=_subtokenize(f"{cname} {sig}"),
+                    note_tokens=_subtokenize(desc),
+                    code_tokens=[],
+                    updated_at=0.0,
+                )
+            )
+        return entries
+
+    def _run_builtin_litlib_sync(self, cmd: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        from litlib.docs import build_docs, preview_docs, sync_spec_file
+        from litlib.exporter import export_namespace
+        from litlib.publisher import publish_namespace
+        from litlib.resolver import archive_notebooks, clean_notebook_file, iter_notebooks, restore_notebooks
+
+        if cmd == "search":
+            return self.search(*args, **kwargs)
+        if cmd == "read":
+            return self.read(*args, **kwargs)
+        if cmd == "archive":
+            pats = args[0] if args else kwargs.pop("patterns")
+            rest_args = args[1:]
+            pat_list = [pats] if isinstance(pats, str) else list(pats)
+            restore = bool(kwargs.pop("restore", rest_args[0] if len(rest_args) > 0 else False))
+            dry_run = bool(kwargs.pop("dry_run", rest_args[1] if len(rest_args) > 1 else False))
+            force = bool(kwargs.pop("force", rest_args[2] if len(rest_args) > 2 else False))
+            fn = restore_notebooks if restore else archive_notebooks
+            res = fn(self.root_dir, pat_list, notebooks_dir=self.config.notebooks_dir, dry_run=dry_run, force=force)
+            if not dry_run and (res.get("moved") or res.get("restored")):
+                self.index.refresh()
+            return res
+        if cmd == "clean":
+            paths = args[0] if args else kwargs.get("paths")
+            targets = [Path(p).resolve() for p in paths] if paths else iter_notebooks(self.root_dir, self.config.notebooks_dir)
+            cleaned = sum(1 for p in targets if p.is_file() and clean_notebook_file(p))
+            return {"cleaned": cleaned, "total": len(targets)}
+        if cmd == "export":
+            return export_namespace(self.root_dir, *args, notebooks_dir=self.config.notebooks_dir, **kwargs)
+        if cmd == "docs":
+            ns = args[0] if args else kwargs.pop("namespace")
+            out_dir = args[1] if len(args) > 1 else kwargs.pop("out_dir", None)
+            spec_out = args[2] if len(args) > 2 else kwargs.pop("spec_out", None)
+            check = bool(args[3] if len(args) > 3 else kwargs.pop("check", False))
+            if out_dir is not None:
+                return build_docs(
+                    self.root_dir,
+                    ns,
+                    out_dir,
+                    notebooks_dir=self.config.notebooks_dir,
+                    spec_out=spec_out,
+                    check_spec=check,
+                )
+            if spec_out is not None:
+                return sync_spec_file(
+                    self.root_dir, ns, spec_out, notebooks_dir=self.config.notebooks_dir, check=check
+                )
+            return preview_docs(self.root_dir, ns, notebooks_dir=self.config.notebooks_dir)
+        if cmd == "publish":
+            return publish_namespace(self.root_dir, *args, notebooks_dir=self.config.notebooks_dir, **kwargs)
+        if cmd in ("extract", "mv"):
+            fn = self.aextract if cmd == "extract" else self.amove
+            return _run_now(fn(*args, **kwargs))
+        raise KeyError(f"Unknown built-in command: $_litlib.{cmd}")
+
+    async def _arun_builtin_litlib(self, cmd: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        if cmd == "search":
+            return await self.asearch(*args, **kwargs)
+        if cmd == "extract":
+            return await self.aextract(*args, **kwargs)
+        if cmd == "mv":
+            return await self.amove(*args, **kwargs)
+        return self._run_builtin_litlib_sync(cmd, args, kwargs)
+
     def _resolve_search_prefix(self, prefix: str) -> str:
         if prefix and prefix.startswith("."):
             return resolve_relative_prefix(
@@ -837,17 +962,20 @@ class LitlibRuntime:
 
     def search(self, query: str, *, prefix: str = "", top_k: int = 6) -> SearchResults:
         eff_prefix = self._resolve_search_prefix(prefix)
+        extra = self._builtin_litlib_entries() if eff_prefix == "_litlib" or eff_prefix.startswith("_litlib.") else None
         return self.index.search(
             query,
             prefix=eff_prefix,
             top_k=top_k,
             link_fn=self.dh.dialog_link if self.dh.available else None,
+            extra_entries=extra,
         )
 
     async def asearch(self, query: str, *, prefix: str = "", top_k: int = 6) -> SearchResults:
         """Top-level `$"query"`: like `search()`, but awaits each hit's `dialog_link` before rendering."""
         eff_prefix = self._resolve_search_prefix(prefix)
-        res = self.index.search(query, prefix=eff_prefix, top_k=top_k)
+        extra = self._builtin_litlib_entries() if eff_prefix == "_litlib" or eff_prefix.startswith("_litlib.") else None
+        res = self.index.search(query, prefix=eff_prefix, top_k=top_k, extra_entries=extra)
         if not self.dh.available or not res:
             return res
         links = {h.rel_path: await self.dh.adialog_link(h.rel_path) for h in res}
@@ -860,6 +988,200 @@ class LitlibRuntime:
             notebooks_dir=self.config.notebooks_dir,
             current_dialog=self._active_dialog_path(),
         )
+
+    # ------------------------------------------------------------------
+    # Ephemeral AI scratchpad frames: `$?"prompt"` & `$!?"prompt"`
+    # ------------------------------------------------------------------
+
+    _AI_SCRATCH_MAX_ENTRIES = 64
+
+    def _ai_scratch_dir(self) -> Path:
+        return self.root_dir / ".litlib_cache" / "ai_scratch"
+
+    def _prune_ai_scratch_cache(self) -> None:
+        sdir = self._ai_scratch_dir()
+        if not sdir.is_dir():
+            return
+        files = sorted(sdir.glob("*.ipynb"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for stale in files[self._AI_SCRATCH_MAX_ENTRIES :]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+
+    async def _acompute_context_hash(self, caller_msgid: str | None) -> str:
+        """Hash the dialog context strictly above `caller_msgid` (by reference — never duplicates context)."""
+        h = hashlib.sha256()
+        if self.dh.available:
+            msgs = await self.dh.find_msgs()
+            for m in msgs:
+                mid = str(m.get("id") or "")
+                if caller_msgid and mid == caller_msgid:
+                    break
+                if m.get("skipped"):
+                    continue
+                mtype = str(m.get("msg_type") or "code")
+                content = str(m.get("content") or "")
+                h.update(f"{mtype}:{content}\n".encode("utf-8", errors="replace"))
+                if mtype == "prompt":
+                    out = str(m.get("output") or "")
+                    h.update(f"out:{out}\n".encode("utf-8", errors="replace"))
+        elif self.ip is not None:
+            for k in sorted(self.ip.user_ns):
+                if k in self._baseline_keys or _is_ipython_internal_key(k):
+                    continue
+                v = self.ip.user_ns[k]
+                h.update(f"{k}:{type(v).__name__}:{repr(v)[:200]}\n".encode("utf-8", errors="replace"))
+        return h.hexdigest()[:16]
+
+    @staticmethod
+    def _load_cached_ai_result(cache_path: Path) -> tuple[bool, Any]:
+        """Return `(hit, value)` from a saved `.litlib_cache/ai_scratch/<key>.ipynb` file."""
+        if not cache_path.is_file():
+            return False, None
+        try:
+            nb = read_notebook(cache_path)
+            meta = (nb.get("metadata") or {}).get("litlib") or {}
+            if meta.get("kind") != "ai_scratch":
+                return False, None
+            rkind = meta.get("result_kind", "markdown")
+            rval = meta.get("result_value")
+            ckey = str(meta.get("cache_key") or cache_path.stem)
+            if rkind == "json":
+                return True, rval
+            return True, _LitlibAnswer(str(rval or ""), cached=True, cache_key=ckey)
+        except Exception:
+            return False, None
+
+    def prompt(self, text: str, *, _force: bool = False, _assign: str | None = None) -> Any:
+        """Synchronous entry for `$?"prompt"` (returns cached answer if present; top-level uses `aprompt`)."""
+        ctx_hash = hashlib.sha256().hexdigest()[:16]
+        if self.ip is not None:
+            h = hashlib.sha256()
+            for k in sorted(self.ip.user_ns):
+                if k in self._baseline_keys or _is_ipython_internal_key(k):
+                    continue
+                v = self.ip.user_ns[k]
+                h.update(f"{k}:{type(v).__name__}:{repr(v)[:200]}\n".encode("utf-8", errors="replace"))
+            ctx_hash = h.hexdigest()[:16]
+        cache_key = hashlib.sha256(f"{ctx_hash}\n{text}".encode("utf-8")).hexdigest()[:16]
+        cache_path = self._ai_scratch_dir() / f"{cache_key}.ipynb"
+        if not _force:
+            hit, val = self._load_cached_ai_result(cache_path)
+            if hit:
+                if _assign and self.ip is not None:
+                    self.ip.user_ns[_assign] = val
+                return val
+        raise RuntimeError('$?"..." requires top-level interactive execution in SolveIt (await __litlib__.aprompt).')
+
+    async def aprompt(self, text: str, *, _force: bool = False, _assign: str | None = None) -> Any:
+        """Top-level `$?"prompt"` / `$!?"prompt"`: content-addressed AI scratchpad with human-gated `%return`."""
+        prompt_text = str(text or "").strip()
+        caller_msgid = await self.dh.current_msgid() if self.dh.available else None
+        ctx_hash = await self._acompute_context_hash(caller_msgid)
+        cache_key = hashlib.sha256(f"{ctx_hash}\n{prompt_text}".encode("utf-8")).hexdigest()[:16]
+        cache_path = self._ai_scratch_dir() / f"{cache_key}.ipynb"
+
+        # 1. Content-addressed cache hit (unless `$!?"..."` forces a fresh query)
+        if not _force:
+            hit, val = self._load_cached_ai_result(cache_path)
+            if hit:
+                if _assign and self.ip is not None:
+                    self.ip.user_ns[_assign] = val
+                return val
+
+        # 2. Unfold an ephemeral AI scratchpad frame right below the caller using SolveIt's own native Prompt cell!
+        #    Shallow-copy parent RAM so the scratchpad can inspect live objects without leaking temp vars back out.
+        fid = uuid.uuid4().hex[:8]
+        saved_ns: dict[str, Any] = {}
+        if self.ip is not None:
+            for k, v in self.ip.user_ns.items():
+                if k in self._baseline_keys or _is_ipython_internal_key(k):
+                    continue
+                saved_ns[k] = v
+
+        short_prompt = prompt_text.splitlines()[0][:72] + ("…" if len(prompt_text) > 72 else "")
+        inserted: list[str] = []
+        header_msgid: str | None = None
+        footer_msgid: str | None = None
+        prompt_msgid: str | None = None
+        if self.dh.available:
+            header_text = (
+                f'#### ↳ `$?` "{short_prompt}" *(ephemeral AI scratchpad)*\n'
+                "Review the AI reply & run scratch checks; approve with `%return` (or `%return <expr>`), or `%revert`."
+            )
+            footer_text = "#### ↰ end `$?`"
+            header_msgid = await self.dh.add_msg(
+                header_text,
+                msg_type="note",
+                msgid=caller_msgid,
+                position="after",
+                meta={"litlib_frame": fid, "litlib_role": "header", "litlib_call": "$?"},
+            )
+            inserted.append(header_msgid)
+            footer_msgid = await self.dh.add_msg(
+                footer_text,
+                msg_type="note",
+                msgid=header_msgid,
+                position="after",
+                skipped=1,
+                meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": "$?"},
+            )
+            ret_msgid = await self.dh.add_msg(
+                "%return",
+                msg_type="code",
+                msgid=header_msgid,
+                position="after",
+                meta={"litlib_frame": fid, "litlib_role": "return"},
+            )
+            prompt_msgid = await self.dh.add_msg(
+                prompt_text,
+                msg_type="prompt",
+                msgid=header_msgid,
+                position="after",
+                meta={"litlib_frame": fid, "litlib_role": "ai_prompt"},
+            )
+            inserted.extend([prompt_msgid, ret_msgid, footer_msgid])
+
+        frame = ActiveFrame(
+            frame_id=fid,
+            call_name=f"?{cache_key[:6]}",
+            nb_path=cache_path,
+            caller_msgid=caller_msgid,
+            header_msgid=header_msgid,
+            footer_msgid=footer_msgid,
+            assign_target=_assign,
+            inserted_msgids=inserted,
+            saved_ns=saved_ns,
+            is_ai_scratch=True,
+            ai_prompt=prompt_text,
+            ai_context_hash=ctx_hash,
+            ai_cache_key=cache_key,
+        )
+        self._frame_stack.append(frame)
+        self._save_checkpoint()
+
+        if self.dh.available and prompt_msgid:
+            p_mid = prompt_msgid
+
+            async def _trigger_ai_prompt() -> None:
+                await self.dh.run_cells(p_mid)
+
+            await self._aschedule_post_run(_trigger_ai_prompt)
+
+        card = _LitlibCard(
+            f'↳ AI scratchpad `$?` "{short_prompt}"',
+            "Running SolveIt Prompt cell inline (temp vars isolated). Review & run `%return` to approve or `%revert`.",
+        )
+        if self._pause_exc_registered:
+            try:
+                from IPython.display import display
+
+                display(card, metadata={"litlib_frame": fid})
+            except Exception:
+                pass
+            raise _LitlibPause() from None
+        return card
 
     # ------------------------------------------------------------------
     # `%inputs` runtime no-op / default binder when executed directly
@@ -1341,6 +1663,12 @@ class LitlibRuntime:
             current_dialog=self._active_dialog_path(),
         )
 
+        # 0. Built-in `$_litlib.<cmd>(...)` system command (unless overridden by an actual notebook on disk or `$!`)
+        if not _edit and not nb_path.is_file() and call_name.startswith("_litlib."):
+            cmd = call_name[len("_litlib.") :]
+            if cmd in self._BUILTIN_LITLIB_SPECS:
+                return self._run_builtin_litlib_sync(cmd, args, kwargs)
+
         # 1. Explicit edit (`$!name(...)`) or missing notebook -> inline unfold
         if _edit or not nb_path.is_file():
             raise _LitlibPendingUnfold(
@@ -1425,6 +1753,22 @@ class LitlibRuntime:
         **kwargs: Any,
     ) -> Any:
         """Top-level `$name(...)`: run `call()`, unfolding inline on the kernel's own loop when it must."""
+        # Handle async built-in `$_litlib.<cmd>(...)` directly on the running event loop
+        if not _edit:
+            nb_path_chk, cname_chk = resolve_notebook_path(
+                name,
+                self.root_dir,
+                notebooks_dir=self.config.notebooks_dir,
+                current_dialog=self._active_dialog_path(),
+            )
+            if not nb_path_chk.is_file() and cname_chk.startswith("_litlib."):
+                cmd = cname_chk[len("_litlib.") :]
+                if cmd in self._BUILTIN_LITLIB_SPECS:
+                    res = await self._arun_builtin_litlib(cmd, args, kwargs)
+                    if _assign and self.ip is not None:
+                        self.ip.user_ns[_assign] = res
+                    return res
+
         if self._replay_return_values and self.dh.available:
             _, resolved_name = resolve_notebook_path(
                 name,
@@ -1883,6 +2227,7 @@ class LitlibRuntime:
         on_return: str | None = None,
         return_type: str | None = None,
         _return_msgid: str | None = None,
+        _implicit_none: bool = False,
     ) -> Any:
         """Finish the active inline frame: validate `-> T`, save `.ipynb`, compile, index, restore parent RAM, fold/delete."""
         if not self._frame_stack:
@@ -1891,6 +2236,99 @@ class LitlibRuntime:
         frame = self._frame_stack[-1]
         eff_action = on_return or self.config.on_return
         to_save, all_frame_ids = await self._acollect_frame_slice(frame, return_msgid=_return_msgid)
+
+        # Ephemeral `$?` AI scratchpad approval path: cache by `(context_hash, prompt)` without compiling/indexing
+        if frame.is_ai_scratch:
+            eff_value = value
+            if _implicit_none:
+                ai_reply = ""
+                for m in reversed(to_save):
+                    if m.get("msg_type") == "prompt" and str(m.get("output") or "").strip():
+                        ai_reply = str(m["output"]).strip()
+                        break
+                eff_value = _LitlibAnswer(ai_reply, cached=False, cache_key=frame.ai_cache_key)
+            if to_save:
+                nb = messages_to_notebook(to_save)
+                res_kind = "markdown"
+                res_val: Any = str(eff_value)
+                if not isinstance(eff_value, _LitlibAnswer) and isinstance(
+                    eff_value, (bool, int, float, str, list, dict, type(None))
+                ):
+                    try:
+                        json.dumps(eff_value)
+                        res_kind = "json"
+                        res_val = eff_value
+                    except (TypeError, ValueError):
+                        res_kind = "markdown"
+                        res_val = str(eff_value)
+                nb.metadata["litlib"] = {
+                    "version": 1,
+                    "kind": "ai_scratch",
+                    "prompt": frame.ai_prompt,
+                    "context_hash": frame.ai_context_hash,
+                    "cache_key": frame.ai_cache_key,
+                    "saved_at": round(time.time(), 3),
+                    "result_kind": res_kind,
+                    "result_value": res_val,
+                }
+                write_notebook(nb, frame.nb_path)
+                self._prune_ai_scratch_cache()
+
+            self._frame_stack.pop()
+            self._pop_strict_ns(frame, return_value=eff_value, bind_return=True)
+            self._save_checkpoint()
+
+            async def _cleanup_ai_ui() -> None:
+                await self._aclear_caller_banner(frame.caller_msgid, frame.frame_id)
+                if not self.dh.available or not all_frame_ids:
+                    return
+                if eff_action == "delete":
+                    await self.dh.del_msgs(all_frame_ids)
+                else:
+                    header_id = all_frame_ids[0]
+                    boundary_id = frame.footer_msgid or all_frame_ids[-1]
+                    for mid in all_frame_ids[1:]:
+                        if mid == boundary_id:
+                            continue
+                        await self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
+                    await self.dh.update_msg(
+                        header_id,
+                        content=f'#### ✓ `$?` approved (`{frame.ai_cache_key[:6]}`)',
+                        skipped=1,
+                        heading_collapsed=1,
+                    )
+                if frame.caller_msgid:
+                    if isinstance(eff_value, _LitlibAnswer):
+                        out_payload = json.dumps(
+                            [
+                                {
+                                    "output_type": "display_data",
+                                    "data": {
+                                        "text/markdown": str(eff_value),
+                                        "text/plain": str(eff_value),
+                                    },
+                                    "metadata": {},
+                                }
+                            ]
+                        )
+                    else:
+                        out_payload = json.dumps(
+                            [
+                                {
+                                    "output_type": "execute_result",
+                                    "data": {"text/plain": repr(eff_value)},
+                                    "metadata": {},
+                                    "execution_count": None,
+                                }
+                            ]
+                        )
+                    await self.dh.update_msg(frame.caller_msgid, output=out_payload)
+                    await self.dh.focus_cell(
+                        frame.caller_msgid, edit=False, stay_mid=frame.caller_msgid, frame_id=frame.frame_id
+                    )
+
+            await self._aschedule_post_run(_cleanup_ai_ui)
+            return eff_value
 
         # Validate `# inputs:` and `%return expr -> T` BEFORE saving or closing the frame so mismatches keep it open!
         live_ns = self.ip.user_ns if self.ip is not None else None
@@ -2074,11 +2512,20 @@ class LitlibRuntime:
         await self._aschedule_post_run(_cleanup_ui)
         return value
 
-    def emit(self, value: Any, *, on_return: str | None = None, return_type: str | None = None) -> Any:
+    def emit(
+        self,
+        value: Any,
+        *,
+        on_return: str | None = None,
+        return_type: str | None = None,
+        _implicit_none: bool = False,
+    ) -> Any:
         """Sync `%return` for non-top-level code; top-level cells await `aemit()`."""
         if not self._frame_stack:
             return value
-        return _run_now(self.aemit(value, on_return=on_return, return_type=return_type))
+        return _run_now(
+            self.aemit(value, on_return=on_return, return_type=return_type, _implicit_none=_implicit_none)
+        )
 
     async def arevert(self) -> _LitlibCard:
         """Undo an active inline frame back to its exact previous state (works in-memory AND after a kernel restart)."""

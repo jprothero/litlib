@@ -66,6 +66,7 @@ class ParsedReturn:
     expr: str
     return_type: str | None = None
     on_return: str | None = None  # None | "collapse" | "delete"
+    explicit_expr: bool = True
 
 
 def _skip_string(src: str, i: int) -> int:
@@ -271,7 +272,7 @@ def parse_return_line(line: str) -> ParsedReturn | None:
         rest, mid_flag = _pop_trailing_return_flag(rest)
         if mid_flag:
             on_ret = mid_flag
-    return ParsedReturn(expr=rest or "None", return_type=ret_type, on_return=on_ret)
+    return ParsedReturn(expr=rest or "None", return_type=ret_type, on_return=on_ret, explicit_expr=bool(rest))
 
 
 def _is_scalar_literal_ast(node: ast.AST) -> bool:
@@ -469,11 +470,41 @@ def _rewrite_dollar_exprs(
             i = end_s
             continue
 
-        # 2. Optional `!` for edit mode: `$!foo(...)` or `$!.foo(...)`
+        # 2. Optional `!` for edit / force-requery mode: `$!foo(...)`, `$!.foo(...)`, `$!?"prompt"`
         is_edit = False
         if j < n and code[j] == "!":
             is_edit = True
             j += 1
+
+        # 2a. Ephemeral AI scratchpad prompt: `$?"prompt"` / `$!?"prompt"` / `$?(expr)` / `$!?(expr)`
+        if j < n and code[j] == "?":
+            pq = j + 1
+            while pq < n and code[pq] in (" ", "\t"):
+                pq += 1
+            prompt_expr: str | None = None
+            end_p = -1
+            if pq < n and code[pq] in ("'", '"'):
+                end_p = _skip_string(code, pq)
+                prompt_expr = code[pq:end_p]
+            elif pq < n and code[pq] == "(":
+                close_p = _scan_balanced_parens(code, pq)
+                if close_p != -1:
+                    inner_p = code[pq + 1 : close_p].strip()
+                    prompt_expr = _rewrite_dollar_exprs(
+                        inner_p, strip_edit=strip_edit, resolve_name=resolve_name
+                    ).strip() or "''"
+                    end_p = close_p + 1
+            if prompt_expr is not None:
+                p_extras: list[str] = []
+                if is_edit and not strip_edit:
+                    p_extras.append("_force=True")
+                if assign_target and not used_assign:
+                    p_extras.append(f"_assign={assign_target!r}")
+                    used_assign = True
+                p_tail = (", " + ", ".join(p_extras)) if p_extras else ""
+                out.append(f"__litlib__.prompt({prompt_expr}{p_tail})")
+                i = end_p
+                continue
 
         # 3. Optional leading dots for explicit relative paths: `$.foo(...)`, `$..foo(...)`, `$."query"`
         dot_start = j
@@ -630,6 +661,8 @@ def transform_source(
                 kwargs.append(f"on_return={ret.on_return!r}")
             if ret.return_type:
                 kwargs.append(f"return_type={ret.return_type!r}")
+            if not ret.explicit_expr:
+                kwargs.append("_implicit_none=True")
             extra = (", " + ", ".join(kwargs)) if kwargs else ""
             out_lines.append(f"{indent}__litlib__.emit({expr_rw}{extra}){nl}")
             continue
@@ -668,7 +701,7 @@ def transform_source(
     return "".join(out_lines)
 
 
-_ASYNC_NAMES = {"call": "acall", "emit": "aemit", "revert": "arevert", "search": "asearch"}
+_ASYNC_NAMES = {"call": "acall", "emit": "aemit", "revert": "arevert", "search": "asearch", "prompt": "aprompt"}
 _SYNC_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 

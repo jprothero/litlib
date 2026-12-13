@@ -12,7 +12,10 @@ from nbformat import NotebookNode
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
 from litlib.config import CONFIG_FILENAME, PACKAGE_VERSION, LitlibConfig, load_config, save_config
+from litlib.docs import build_docs, sync_spec_file
+from litlib.exporter import export_namespace
 from litlib.index import NotebookIndex
+from litlib.publisher import publish_namespace
 from litlib.resolver import (
     archive_notebooks,
     clean_notebook_file,
@@ -102,11 +105,11 @@ def _build_managed_craft_cells(
         "  - Inside an unfolded frame (`#### ↳` … `#### ↰ end`), edit the existing `%return` cell in place (never add a second `%return`) and finish with `%return [--collapse|--delete] <expr> [-> ReturnType]` (call-site `-> T` is inherited). Cancel with `%revert`; tune settings with `%litlib_config key=val [save=true]`.\n"
         "- **Pure `$` philosophy (functions AND classes):** Everything reusable — functions (`$pkg.fn(x)`) and classes (`MyClass = $pkg.MyClass()` ending in `%return MyClass`) — lives as a `$` sub-notebook (never hand-write `.ipynb` via `write_notebook` or invent non-`$` \"hybrid\" notebooks). Top-level `import`/`class`/`def` are auto-hoisted and modules are hash-cached, so `$pkg.MyClass() is $pkg.MyClass()` is `True` and methods can call `$` helpers.\n"
         "- **Args, types & export:** On new/`$!` calls, positional args must be named vars/attrs; literal kwargs (`factor=2`) infer defaults while non-literal kwargs stay required. Inline call-site types (`$scale(xs: list[float], factor: float = 2.0) -> list[float]`) assert on `$` and update on `$!` (or edit `# inputs:` / `%return ... -> T`). Mark core cells `#| export` (SolveIt Export) so scratch checks stay colocated without compiling.\n"
-        "- **Tools & CLI (stay in `$` space):**\n"
-        "  - `&litlib_search(query, prefix='', top_k=6)` (or `$\"query\"` / `$prefix.\"query\"`) · `&litlib_read('stats.zscore')`\n"
-        "  - `&litlib_extract(name, msg_ids, inputs='', return_expr='', return_type='', assign='', note='')` — extract cells atomically into `$name(...)` (include needed `import`s).\n"
-        "  - `&litlib_mv(src, dst, dry_run=False, force=False)` — move/rename safely, rewriting `$` calls + `$prefix.\"q\"` on disk & live dialog.\n"
-        "  - CLI: `litlib init`, `litlib search`, `litlib index`, `litlib clean`, `litlib archive [--restore]`, `litlib mv`.\n"
+        "- **Tools, `$_litlib.*` & CLI (stay in `$` space):**\n"
+        "  - Built-in `$_litlib.*` commands (same `$` syntax for human & AI; discoverable via `$_litlib.\"\"` or `$_litlib.<Tab>`): `$_litlib.search`, `$_litlib.read`, `$_litlib.extract`, `$_litlib.mv`, `$_litlib.archive`, `$_litlib.clean`, `$_litlib.export`, `$_litlib.docs` (live HTML preview in SolveIt or GitHub Pages/spec), `$_litlib.publish`.\n"
+        "  - Ephemeral AI scratchpad: `$?\"prompt\"` unfolds a SolveIt Prompt cell inline (cached by `(context_hash, prompt)` — review & `%return` to approve or `%revert`); `$!?\"prompt\"` forces a fresh query.\n"
+        "  - AI helper aliases: `&litlib_search`, `&litlib_read`, `&litlib_extract`, `&litlib_mv`.\n"
+        "  - CLI: `litlib init`, `litlib search`, `litlib index`, `litlib clean`, `litlib archive [--restore]`, `litlib mv`, `litlib export`, `litlib docs [--out|--spec|--check]`, `litlib publish`.\n"
         "- **Context & style:** Keep `_dev.ipynb` lean (reserve `_index.ipynb` for clean docs). Put helper-specific AI prompts *inside* unfolded `$` frames so they see project context while building and fold cleanly away on `%return`. Give every helper a 1-line Markdown note and types where helpful."
     )
     guide_cell = new_markdown_cell(guide_text)
@@ -379,6 +382,45 @@ def build_parser() -> argparse.ArgumentParser:
     p_mv.add_argument("--force", action="store_true", help="Overwrite existing destination notebook(s)")
     p_mv.add_argument("--dir", default=".", help="Workspace directory")
 
+    p_exp = sub.add_parser(
+        "export",
+        help="Export notebooks/<namespace>/ into a standalone zero-litlib Python package",
+    )
+    p_exp.add_argument("namespace", help="Namespace under notebooks/ (e.g. toy or litlib)")
+    p_exp.add_argument("--out", required=True, help="Target output directory (writes src/<pkg>/*.py)")
+    p_exp.add_argument("--force", action="store_true", help="Overwrite even non-auto-exported .py files")
+    p_exp.add_argument("-n", "--dry-run", action="store_true", help="Preview files without writing")
+    p_exp.add_argument("--no-pyproject", action="store_true", help="Do not scaffold a minimal pyproject.toml")
+    p_exp.add_argument("--dir", default=".", help="Workspace directory")
+
+    p_docs = sub.add_parser(
+        "docs",
+        help="Generate GitHub Pages HTML docs and/or auto-synced agent Markdown spec from notebooks/<namespace>/",
+    )
+    p_docs.add_argument("namespace", help="Namespace under notebooks/ (e.g. toy or litlib)")
+    p_docs.add_argument("--out", default=None, help="Output directory for static GitHub Pages HTML docs")
+    p_docs.add_argument("--spec", default=None, help="Path to auto-synced Markdown spec file (e.g. LITLIB_SPEC.md)")
+    p_docs.add_argument("--check", action="store_true", help="Exit non-zero if --spec file is out of sync")
+    p_docs.add_argument("--serve", action="store_true", help="Serve generated --out HTML docs locally over HTTP")
+    p_docs.add_argument("--port", type=int, default=8765, help="Port for --serve (default: 8765)")
+    p_docs.add_argument("--dir", default=".", help="Workspace directory")
+
+    p_pub = sub.add_parser(
+        "publish",
+        help="Export package + build docs + optional pytest gate + CI/PyPI/Pages workflows + GitHub repo",
+    )
+    p_pub.add_argument("namespace", help="Namespace under notebooks/ (e.g. toy or litlib)")
+    p_pub.add_argument("--out", required=True, help="Target output directory")
+    p_pub.add_argument("--no-docs", action="store_true", help="Skip generating static docs under <out>/docs/")
+    p_pub.add_argument("--pypi", action="store_true", help="Scaffold CI + PyPI OIDC Trusted Publishing + Pages workflows")
+    p_pub.add_argument("--test", action="store_true", help="Run pytest gate against exported src/")
+    p_pub.add_argument("--test-path", default=None, help="Optional path to pytest test file/dir")
+    p_pub.add_argument("--create-repo", default=None, help="Create and push GitHub repo via gh (e.g. owner/repo)")
+    p_pub.add_argument("--private", action="store_true", help="Create private GitHub repo when --create-repo is set")
+    p_pub.add_argument("--force", action="store_true", help="Overwrite existing files/workflows")
+    p_pub.add_argument("-n", "--dry-run", action="store_true", help="Preview actions without writing or pushing")
+    p_pub.add_argument("--dir", default=".", help="Workspace directory")
+
     return p
 
 
@@ -511,6 +553,101 @@ def main(argv: list[str] | None = None) -> int:
         if not args.dry_run and items:
             NotebookIndex(root, notebooks_dir=cfg.notebooks_dir).refresh()
         print(f"{verb} {len(items)} notebook(s).")
+        return 0
+
+    if args.command == "export":
+        cfg = load_config(args.dir)
+        root = Path(args.dir).resolve()
+        res = export_namespace(
+            root,
+            args.namespace,
+            args.out,
+            notebooks_dir=cfg.notebooks_dir,
+            force=bool(args.force),
+            dry_run=bool(args.dry_run),
+            scaffold_pyproject=not bool(args.no_pyproject),
+        )
+        verb = "Would export" if args.dry_run else "Exported"
+        print(f"{verb} {len(res['written'])} file(s) for `{res['package']}` -> {res['out_dir']}")
+        for f in res["written"]:
+            print(f"  + {f}")
+        for f in res["pruned"]:
+            print(f"  - {f} (pruned stale)")
+        return 0
+
+    if args.command == "docs":
+        cfg = load_config(args.dir)
+        root = Path(args.dir).resolve()
+        if not args.out and not args.spec:
+            print("litlib docs: specify --out <dir> and/or --spec <file.md>")
+            return 2
+        spec_in_sync = True
+        if args.out:
+            res = build_docs(
+                root,
+                args.namespace,
+                args.out,
+                notebooks_dir=cfg.notebooks_dir,
+                spec_out=args.spec,
+                check_spec=bool(args.check),
+            )
+            print(f"Built {res['pages']} doc page(s) for `{res['namespace']}` -> {res['out_dir']}")
+            if res["spec"] is not None:
+                spec_in_sync = bool(res["spec"]["in_sync"])
+                status = "in sync" if spec_in_sync else ("DRIFTED" if args.check else "updated")
+                print(f"  Spec {res['spec']['spec_path']}: {status}")
+            if args.serve:
+                import functools
+                import http.server
+
+                handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(Path(args.out).resolve()))
+                with http.server.ThreadingHTTPServer(("127.0.0.1", int(args.port)), handler) as srv:
+                    print(f"Serving docs at http://127.0.0.1:{args.port}/ (Ctrl+C to stop)")
+                    try:
+                        srv.serve_forever()
+                    except KeyboardInterrupt:
+                        pass
+        elif args.spec:
+            sres = sync_spec_file(
+                root,
+                args.namespace,
+                args.spec,
+                notebooks_dir=cfg.notebooks_dir,
+                check=bool(args.check),
+            )
+            spec_in_sync = bool(sres["in_sync"])
+            status = "in sync" if spec_in_sync else ("DRIFTED" if args.check else "updated")
+            print(f"Spec {sres['spec_path']}: {status}")
+        return 0 if (not args.check or spec_in_sync) else 1
+
+    if args.command == "publish":
+        cfg = load_config(args.dir)
+        root = Path(args.dir).resolve()
+        res = publish_namespace(
+            root,
+            args.namespace,
+            args.out,
+            notebooks_dir=cfg.notebooks_dir,
+            with_docs=not bool(args.no_docs),
+            pypi=bool(args.pypi),
+            run_tests=bool(args.test),
+            test_path=args.test_path,
+            create_repo=args.create_repo,
+            private=bool(args.private),
+            force=bool(args.force),
+            dry_run=bool(args.dry_run),
+        )
+        verb = "Would publish" if args.dry_run else "Published"
+        print(f"{verb} `{res['package']}` -> {res['out_dir']} ({len(res['export']['written'])} exported files)")
+        if res["docs"]:
+            print(f"  Docs: {res['docs']['pages']} page(s) -> {res['docs']['out_dir']}")
+        if res["workflows_written"]:
+            print(f"  Workflows: {', '.join(res['workflows_written'])}")
+        if res["pypi_pending_publisher"]:
+            pp = res["pypi_pending_publisher"]
+            print("  PyPI Pending Publisher fields:")
+            for k, v in pp.items():
+                print(f"    {k}: {v}")
         return 0
 
     return 1

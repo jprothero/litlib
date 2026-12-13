@@ -10,8 +10,9 @@
 ### `$` Syntax (rewritten token-safely outside strings and `#` comments)
 - **Call:** `res = $name(args...)` or `res = $pkg.sub.fn(args...)` (root-absolute) or `res = $.fn(args...)` / `$.sub.fn(args...)` / `$..fn(args...)` (explicitly relative to current folder) → runs compiled callable. If missing or if the body raises a runtime error, unfolds inline right below the caller in a **strictly isolated Python scope** (parent globals hidden, live argument values bound). Call-boundary argument/type mismatches raise `TypeError` *without* unfolding.
 - **Edit:** `$!name(args...)` / `$!.name(args...)` → unfolds an existing sub-notebook inline with its full literate history to edit code or update its signature/types.
-- **Search:** `$"query"` (all public notebooks), `$prefix."query"` (subtree from root), or `$."query"` / `$.sub."query"` / `$.."query"` (relative to current folder) → renders click-to-copy search cards (`$name(args...)`, annotations stripped).
-- **Autocomplete:** Typing `$`, `$pkg.`, `$.`, or `$..` + `Ctrl+Space`/`Tab` completes public folders (`pkg.`) and notebooks (`fn`).
+- **Search:** `$"query"` (all public notebooks), `$prefix."query"` (subtree from root), `$."query"` / `$.sub."query"` / `$.."query"` (relative to current folder), or `$_prefix."query"` (opt-in `_`-folder search, e.g. `$_litlib."export"`).
+- **Ephemeral AI scratchpad:** `$?"prompt"` / `$?(expr)` unfolds a native SolveIt Prompt cell inline in a scratch frame (shallow-copying parent RAM so temp vars never leak) and caches the human-approved `%return` result by `(context_hash, prompt)` in `.litlib_cache/ai_scratch/` (bare `%return` returns the AI's Markdown reply; `%return <expr>` returns a Python value; `%revert` cancels). `$!?"prompt"` forces a fresh query bypassing cache.
+- **Autocomplete:** Typing `$`, `$pkg.`, `$.`, `$..`, or `$_litlib.` + `Ctrl+Space`/`Tab` completes public folders (`pkg.`), notebooks (`fn`), and built-in `$_litlib.*` commands.
 
 ### Folder-as-Namespace & Resolution Rules
 - Public sub-notebooks live under `<notebooks_dir>/` (default `notebooks/`), where path == dotted `$` name (`notebooks/stats/zscore.ipynb` ↔ `$stats.zscore`).
@@ -43,11 +44,15 @@
 | `notebooks/**/*.ipynb` | Git-clean nbformat v4: deterministic IDs (`c000`, `c001`, …), code `outputs=[]`, `execution_count=null`, volatile Jupyter meta stripped; preserves `metadata.litlib = {version: 1, inputs: "..."}` and sparse `metadata.solveit` (`msg_type`, bool flags `exported`/`skipped`/`pinned`/`*_collapsed`, prompt `output`). Uses a **blocklist** so unknown SolveIt metadata keys are never dropped. |
 | `notebooks/_archive/` | Archived notebooks; collisions get `_YYYYMMDD_HHMMSS[_N]` postfix so prior archives are never overwritten. |
 | `.litlib_cache/compiled/<rel>.py` | Auto-compiled modules (`# litlib-source-hash: v4:<sha256[:16]>`, hoisted imports/defs/classes, `def _litlib_entry(<params>, *, __litlib__=None):`). Syntax-checked via `compile(...)` *before* writing to disk. |
+| `.litlib_cache/ai_scratch/<key>.ipynb` | Bounded (64-entry) content-addressed cache for approved `$?"..."` scratchpads keyed on `sha256(context_hash + prompt)` — stores only `context_hash` (never copies parent context). |
 | `.litlib_index/index.json` | Incremental search cache (`INDEX_SCHEMA_VERSION = 4`): mtime/hash-keyed `IndexedEntry` records (`call_name`, `rel_path`, `signature`, `return_type`, `summary`, `code_preview`, `tokens`). |
 
 ---
 
-## 3. CLI & SolveIt `&litlib_*` AI Tools
+## 3. CLI, Built-In `$_litlib.*` Namespace & SolveIt `&litlib_*` Aliases
+
+### Built-In `$_litlib.*` Commands (unified `$` interface for human & AI; disk `notebooks/_litlib/<cmd>.ipynb` overrides)
+- `$_litlib.search(query, prefix="", top_k=6)` · `$_litlib.read(name)` · `$_litlib.extract(name, msg_ids, ...)` · `$_litlib.mv(src, dst, dry_run=False, force=False)` · `$_litlib.archive(patterns, restore=False, dry_run=False, force=False)` · `$_litlib.clean(paths=None)` · `$_litlib.export(namespace, out_dir, force=False, dry_run=False)` · `$_litlib.docs(namespace, out_dir=None, spec_out=None, check=False)` *(live SolveIt HTML preview when `out_dir` and `spec_out` omitted)* · `$_litlib.publish(namespace, out_dir, ...)`
 
 ### CLI (`litlib <cmd>`)
 - `litlib init [dir] [--dir DIR] [--notebooks-dir DIR] [--no-autoreload] [--force-craft] [--remove-craft] [--reset-config] [--verbose]` — initialize/refresh `notebooks/`, `.litlib.toml`, managed `CRAFT.ipynb`, `.gitignore`, and search index.
@@ -56,12 +61,12 @@
 - `litlib clean [paths...] [--dir .]` — `nbdev_clean`-style clean preserving SolveIt & `litlib` metadata.
 - `litlib archive <patterns...> [--restore] [-n|--dry-run] [--force] [--dir .]` — archive to `notebooks/_archive/` (blocked if live callers exist unless `--force`) or restore.
 - `litlib mv <src> <dst> [-n|--dry-run] [--force] [--dir .]` — move/rename notebook or folder, token-safely rewrite `$` callers + `$prefix."query"` searches, prune stale compiled cache, and refresh index.
+- `litlib export <namespace> --out <dir> [--force] [-n|--dry-run] [--no-pyproject] [--dir .]` — pure-`$` standalone package export (functions + hoisted classes, zero `litlib` runtime dependency, safe `# Auto-exported by litlib` overwrite guard).
+- `litlib docs <namespace> [--out <dir>] [--spec <file.md>] [--check] [--serve] [--port 8765] [--dir .]` — generate GitHub Pages HTML docs (`.nojekyll`, `_index.ipynb` landing page) and/or auto-synced agent Markdown spec (`--check` CI drift gate).
+- `litlib publish <namespace> --out <dir> [--no-docs] [--pypi] [--test] [--create-repo REPO] [--private] [--force] [-n|--dry-run] [--dir .]` — export + docs + optional pytest gate + CI/PyPI OIDC/Pages workflows + optional `gh repo create`.
 
-### In-Kernel SolveIt AI Tools (injected into `ip.user_ns` by `%load_ext litlib`)
-- `&litlib_search(query, prefix="", top_k=6) -> str` — Markdown search results with runnable call snippets.
-- `&litlib_read(name) -> str` — formatted Markdown view of a sub-notebook (notes, signature, exported & scratch code).
-- `&litlib_extract(name, msg_ids, inputs="", return_expr="", return_type="", assign="", call_args="", note="", replace=True, overwrite=False) -> str` — atomically extract existing dialog cells into a compiled `$name(...)` notebook and replace with a `$` call.
-- `&litlib_mv(src, dst, dry_run=False, force=False) -> str` — move/rename on disk + rewrite live dialog cells via `dialoghelper` (skipping disk write for the open live dialog) + refresh index.
+### In-Kernel SolveIt AI Tool Aliases (injected into `ip.user_ns` by `%load_ext litlib`)
+- `&litlib_search`, `&litlib_read`, `&litlib_extract`, `&litlib_mv` — thin aliases over the same runtime methods as `$_litlib.*`.
 
 ---
 
@@ -72,9 +77,12 @@
 | `config.py` | *(none)* | `PACKAGE_VERSION`, `CONFIG_FILENAME`, `LitlibConfig`, `detect_workspace_root`, `load_config`, `save_config`. Root priority: explicit arg > nearest ancestor of dialog/CWD with `.litlib.toml` > CWD. |
 | `transform.py` | *(none)* | `ParamSpec`, `ParsedInputs`, `ParsedReturn`, `parse_inputs_spec`, `parse_inputs_cell`, `parse_return_line`, `format_call_snippet`, `transform_source`, `ipython_input_transformer`. Single-pass scanner using `_skip_string` & `#`-comment skipping; strips call-site arg/return type annotations into `_arg_types`/`_kw_types`/`_return_type`; top-level IPython calls become `await __litlib__.acall/aemit/arevert/asearch(...)`. |
 | `resolver.py` | `transform` | `CompiledNotebook`, `normalize_call_name`, `resolve_notebook_path`, `resolve_relative_prefix`, `iter_notebooks`, `iter_prefix_notebooks`, `messages_to_notebook`, `clean_notebook`, `clean_notebook_file`, `notebook_to_messages`, `read_notebook`, `write_notebook`, `extract_notebook_signature`, `compile_notebook`, `load_compiled_entry`, `archive_notebooks`, `restore_notebooks`, `rewrite_call_refs`, `move_notebooks`. **Invariants:** token-safe `$` / `$.` & `$prefix."q"` scanning/rewriting (folder moves preserve still-valid `$.` sibling calls); syntax-check before caching; `sys.modules` hash-caching with old-version eviction; preserve unknown metadata keys. |
-| `index.py` | `resolver`, `transform` | `IndexedEntry`, `SearchHit`, `SearchResults`, `NotebookIndex`, `read_subnotebook_markdown`. Zero-dependency BM25 + camelCase/snake_case subtoken + char-trigram MaxSim scoring; `SearchResults.to_markdown()` / `_repr_html_()` with click-to-copy snippets. |
-| `cli.py` | `config`, `resolver`, `index` | `build_craft_notebook`, `merge_craft_notebook`, `sync_craft_on_load`, `ensure_gitignore`, `init_workspace`, `build_parser`, `main`. Auto-syncs unedited managed `CRAFT.ipynb` cells on package version bump without touching user edits. |
-| `runtime.py` | all above | `DialogHelperBridge`, `ActiveFrame`, `LitlibRuntime`. Strict scope push/pop (`_push_strict_ns`/`_pop_strict_ns`), baseline namespace snapshot, runtime type validation (including `Union`/`\|`, `list[T]`, `dict[K, V]`, fixed & variadic `tuple[...]`, `Literal`, `Any`, `Callable`, `Optional`), inline unfold/replay with Jupyter JSON output array encoding, IPython `$` completer, `aextract`, `amove`, post-run UI queue & crash checkpointing. |
+| `index.py` | `resolver`, `transform` | `IndexedEntry`, `SearchHit`, `SearchResults`, `NotebookIndex`, `read_subnotebook_markdown`. Zero-dependency BM25 + camelCase/snake_case subtoken + char-trigram MaxSim scoring; opt-in `$_prefix."q"` & `extra_entries` support for built-in `$_litlib.*`. |
+| `exporter.py` | `resolver`, `transform` | `AUTO_EXPORT_MARKER`, `export_namespace`. Pure-`$` standalone codegen (functions + 0-arg hoisted class/symbol modules, PEP 328 relative imports, syntax-checked before write, safe overwrite guard & stale-file pruning, minimal `pyproject.toml` scaffolding). |
+| `docs.py` | `resolver`, `transform` | `SPEC_START_MARKER`, `SPEC_END_MARKER`, `DocEntry`, `DocsPreview`, `collect_namespace_docs`, `render_namespace_spec`, `sync_spec_file`, `build_docs`, `preview_docs`, `create_fasthtml_app`. Auto-synced Markdown specs (`--check`), GitHub Pages HTML docs (`.nojekyll`, `_index.ipynb` landing page), inline SolveIt HTML preview, and FastHTML app. |
+| `publisher.py` | `exporter`, `docs` | `publish_namespace`. Orchestrates export + docs + optional `pytest` gate + CI/PyPI OIDC/Pages workflow scaffolding + optional `gh repo create`. |
+| `cli.py` | `config`, `resolver`, `index`, `exporter`, `docs`, `publisher` | `build_craft_notebook`, `merge_craft_notebook`, `sync_craft_on_load`, `ensure_gitignore`, `init_workspace`, `build_parser`, `main`. Auto-syncs unedited managed `CRAFT.ipynb` cells on package version bump without touching user edits. |
+| `runtime.py` | all above | `DialogHelperBridge`, `ActiveFrame`, `LitlibRuntime`. Strict scope push/pop (`_push_strict_ns`/`_pop_strict_ns`), built-in `$_litlib.*` dispatcher, `$?"..."`/`$!?"..."` ephemeral AI scratchpad + `(context_hash, prompt)` cache, runtime type validation (including `Union`/`\|`, `list[T]`, `dict[K, V]`, fixed & variadic `tuple[...]`, `Literal`, `Any`, `Callable`, `Optional`), inline unfold/replay, IPython `$`/`$.`/`$_litlib.` completer, `aextract`, `amove`, post-run UI queue & crash checkpointing. |
 | `__init__.py` | `runtime`, `cli`, `index`, `transform`, `config` | `load_ipython_extension`, `unload_ipython_extension`. Dependency-ordered submodule reload on `%reload_ext`, registers transformer, `%return`/`%revert` magics, post-run/pause hooks, completer, `&litlib_*` tools, and `CRAFT.ipynb` version sync. |
 
 ---

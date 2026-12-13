@@ -349,6 +349,7 @@ class NotebookIndex:
         top_k: int = 6,
         refresh: bool = True,
         link_fn: Callable[[str], str | None] | None = None,
+        extra_entries: list[IndexedEntry] | None = None,
     ) -> SearchResults:
         if refresh:
             self.refresh()
@@ -356,12 +357,17 @@ class NotebookIndex:
         if clean_prefix and any(seg.startswith("_") for seg in clean_prefix.split(".")):
             # Opt-in search inside an explicitly named `_`-prefixed namespace (e.g. `$_litlib."..."`, `$_archive."..."`)
             # without polluting the public index cache.
-            docs = []
+            by_name: dict[str, IndexedEntry] = {}
+            for e in extra_entries or ():
+                if e.call_name == clean_prefix or e.call_name.startswith(clean_prefix + "."):
+                    by_name[e.call_name] = e
             for p in iter_prefix_notebooks(self.root_dir, clean_prefix, self.notebooks_dir):
                 try:
-                    docs.append(self._build_entry(p))
+                    e = self._build_entry(p)
+                    by_name[e.call_name] = e
                 except Exception:
                     continue
+            docs = list(by_name.values())
         else:
             docs = [
                 e

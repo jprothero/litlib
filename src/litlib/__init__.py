@@ -8,19 +8,30 @@ from typing import Any
 
 from litlib.config import PACKAGE_VERSION as __version__
 from litlib.config import LitlibConfig, load_config, save_config
+from litlib.docs import DocsPreview, build_docs, create_fasthtml_app, preview_docs, render_namespace_spec, sync_spec_file
+from litlib.exporter import export_namespace
 from litlib.index import NotebookIndex, SearchHit, SearchResults
+from litlib.publisher import publish_namespace
 from litlib.runtime import LitlibRuntime
 from litlib.transform import ipython_input_transformer, transform_source
 
 __all__ = [
     "__version__",
+    "DocsPreview",
     "LitlibConfig",
     "LitlibRuntime",
     "NotebookIndex",
     "SearchHit",
     "SearchResults",
+    "build_docs",
+    "create_fasthtml_app",
+    "export_namespace",
     "load_config",
     "save_config",
+    "preview_docs",
+    "publish_namespace",
+    "render_namespace_spec",
+    "sync_spec_file",
     "transform_source",
     "load_ipython_extension",
     "unload_ipython_extension",
@@ -31,6 +42,9 @@ _SUBMODULE_ORDER = (
     "litlib.transform",
     "litlib.resolver",
     "litlib.index",
+    "litlib.exporter",
+    "litlib.docs",
+    "litlib.publisher",
     "litlib.runtime",
     "litlib.cli",
 )

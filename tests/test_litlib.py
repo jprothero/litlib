@@ -442,7 +442,8 @@ def test_bm25_subtoken_maxsim_search_and_prefix_filtering(tmp_path: Path) -> Non
     assert [h.call_name for h in idx.search("", prefix="_litlib")] == ["_litlib.mv"]
     rt = LitlibRuntime(root_dir=tmp_path)
     assert not any(seg.startswith("_") for seg, _ in rt.complete_dollar("$")[1])
-    assert rt.complete_dollar("$_litlib.") == ("", [("mv", "function")])
+    _, priv_comps = rt.complete_dollar("$_litlib.")
+    assert ("mv", "function") in priv_comps and all(seg != "_dev" for seg, _ in priv_comps)
 
 
 # ---------------------------------------------------------------------------
@@ -2216,6 +2217,298 @@ def test_explicit_relative_dollar_syntax(tmp_path: Path) -> None:
     assert len(mv_res["moved"]) == 1
     moved_norm = read_notebook(tmp_path / "notebooks" / "other" / "normalize.ipynb").cells[1].source
     assert "$toy.scale(xs, factor=1.0)" in moved_norm
+
+    unload_ipython_extension(ip)
+
+
+def test_ai_scratchpad_prompt_and_caching(tmp_path: Path) -> None:
+    """`$?"..."` unfolds a SolveIt Prompt cell, isolates temp vars, caches by `(context_hash, prompt)`, and `$!?"..."` forces refresh."""
+    assert "__litlib__.prompt('explain x')" in transform_source("$?'explain x'")
+    assert "_force=True" in transform_source('$!?"explain x"')
+    assert "_assign='ans'" in transform_source('ans = $?"explain x"')
+    assert "_implicit_none=True" in transform_source("%return")
+
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+    ip.user_ns["xs"] = [1, 2, 3]
+    dh.add_msg("xs = [1, 2, 3]", msg_type="code")
+    m_call = dh.add_msg('ans = $?"summarize xs"', msg_type="code")
+    dh.current_id = m_call
+
+    # 1. First run unfolds an ephemeral AI scratchpad frame and triggers SolveIt's Prompt cell
+    ip.run_cell('ans = $?"summarize xs"')
+    assert len(rt._frame_stack) == 1
+    assert rt._frame_stack[0].is_ai_scratch is True
+    prompt_m = next(m for m in dh.msgs if m.get("msg_type") == "prompt")
+    assert prompt_m["content"] == "summarize xs"
+    assert [prompt_m["id"]] in dh.run_cells_calls
+
+    # Simulate SolveIt AI answering the prompt cell + user running a temp scratch var inside the frame
+    dh.update_msg(prompt_m["id"], output="List `xs` has 3 integers summing to 6.")
+    ip.user_ns["temp_debug"] = 999
+    assert ip.user_ns["xs"] == [1, 2, 3]  # live parent RAM visible inside scratchpad!
+
+    # 2. Bare `%return` approves & returns the AI Markdown reply, caches by `(context_hash, prompt)`,
+    #    folds the frame out of the dialog, and cleans up `temp_debug`!
+    ret_m = next(m for m in dh.msgs if m["content"].strip() == "%return")
+    dh.current_id = ret_m["id"]
+    out = ip.run_cell("%return")
+    assert str(out) == "List `xs` has 3 integers summing to 6."
+    assert "temp_debug" not in ip.user_ns  # temp var did NOT leak!
+    assert str(ip.user_ns["ans"]) == "List `xs` has 3 integers summing to 6."
+    assert len(rt._frame_stack) == 0
+    assert len(dh.msgs) == 2  # frame cells deleted cleanly!
+
+    # 3. Repeating `$?"summarize xs"` with unchanged context hits cache instantly (no unfold!)
+    dh.current_id = m_call
+    ip.run_cell('ans2 = $?"summarize xs"')
+    cached = ip.user_ns["ans2"]
+    assert len(rt._frame_stack) == 0
+    assert str(cached) == "List `xs` has 3 integers summing to 6."
+    assert getattr(cached, "cached", False) is True
+    assert "cached `$?` result" in cached._repr_markdown_()
+
+    # 4. `$!?"summarize xs"` bypasses cache and re-unfolds cleanly, and `%return <expr>` caches JSON values!
+    m_force = dh.add_msg('val = $!?"summarize xs"', msg_type="code")
+    dh.current_id = m_force
+    ip.run_cell('val = $!?"summarize xs"')
+    assert len(rt._frame_stack) == 1
+    ret_m2 = next(m for m in dh.msgs if m["content"].strip() == "%return")
+    dh.update_msg(ret_m2["id"], content="%return {'count': 3, 'sum': 6}")
+    dh.current_id = ret_m2["id"]
+    assert ip.run_cell("%return {'count': 3, 'sum': 6}") == {"count": 3, "sum": 6}
+    assert ip.user_ns["val"] == {"count": 3, "sum": 6}
+
+    # Cached JSON result round-trips on the next non-forced `$?"summarize xs"` at the same context!
+    dh.current_id = m_force
+    assert ip.run_cell('$?"summarize xs"') == {"count": 3, "sum": 6}
+    assert len(rt._frame_stack) == 0
+
+    unload_ipython_extension(ip)
+
+
+def test_export_pure_dollar_package_and_safe_overwrite(tmp_path: Path) -> None:
+    """`litlib export` generates a zero-`litlib` standalone package (functions + hoisted classes) and guards hand-edited files."""
+    import os
+    import subprocess
+    import sys
+
+    from litlib.exporter import export_namespace
+
+    # Build a 4-notebook `toy` library: function, relative caller, hoisted dataclass, and nested subpackage
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Scale values by factor."},
+                {"msg_type": "code", "content": "# inputs: xs: list[float], factor: float = 2.0"},
+                {"msg_type": "code", "content": "%return [x * factor for x in xs] -> list[float]"},
+            ],
+            inputs_spec="xs: list[float], factor: float = 2.0",
+        ),
+        tmp_path / "notebooks" / "toy" / "scale.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Normalize a list using relative $.scale."},
+                {"msg_type": "code", "content": "#| export\ntotal = sum(xs)\nscaled = $.scale(xs: list[float], factor=1.0 / total) if total else list(xs)"},
+                {"msg_type": "code", "content": "assert len(xs) >= 0"},
+                {"msg_type": "code", "content": "%return scaled -> list[float]"},
+            ],
+            inputs_spec="xs: list[float]",
+        ),
+        tmp_path / "notebooks" / "toy" / "normalize.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Running statistics container."},
+                {
+                    "msg_type": "code",
+                    "content": (
+                        "#| export\n"
+                        "from dataclasses import dataclass, field\n\n"
+                        "@dataclass\n"
+                        "class RunningStats:\n"
+                        "    values: list[float] = field(default_factory=list)\n\n"
+                        "    def add(self, x: float) -> None:\n"
+                        "        self.values.append(x)\n\n"
+                        "    def scaled(self, factor: float = 2.0) -> list[float]:\n"
+                        "        return $toy.scale(self.values, factor=factor)"
+                    ),
+                },
+                {"msg_type": "code", "content": "%return RunningStats"},
+            ],
+            inputs_spec="",
+        ),
+        tmp_path / "notebooks" / "toy" / "RunningStats.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Use RunningStats from a subpackage."},
+                {"msg_type": "code", "content": "RunningStats = $..RunningStats()\nrs = RunningStats(list(xs))\n%return rs.scaled(factor=3.0)"},
+            ],
+            inputs_spec="xs: list[float]",
+        ),
+        tmp_path / "notebooks" / "toy" / "sub" / "triple.ipynb",
+    )
+
+    out_dir = tmp_path / "exported_toy"
+    # Pre-seed a hand-written README.md to verify it is never clobbered
+    out_dir.mkdir()
+    (out_dir / "README.md").write_text("# Hand-written README\n", encoding="utf-8")
+
+    res = export_namespace(tmp_path, "toy", out_dir)
+    assert res["package"] == "toy"
+    assert res["modules"]["toy.RunningStats"]["kind"] == "symbol"
+    assert res["modules"]["toy.scale"]["kind"] == "function"
+    assert (out_dir / "pyproject.toml").is_file()
+    assert (out_dir / "README.md").read_text(encoding="utf-8") == "# Hand-written README\n"
+
+    # Zero `litlib` dependency in any generated file!
+    for pyf in (out_dir / "src" / "toy").rglob("*.py"):
+        src = pyf.read_text(encoding="utf-8")
+        assert "__litlib__" not in src and "import litlib" not in src
+
+    # Execute exported package in a fresh Python subprocess with ONLY `exported_toy/src` on PYTHONPATH!
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(out_dir / "src")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, toy\n"
+                "assert 'litlib' not in sys.modules\n"
+                "assert toy.scale([1.0, 2.0], factor=3.0) == [3.0, 6.0]\n"
+                "assert toy.normalize([1.0, 3.0]) == [0.25, 0.75]\n"
+                "rs = toy.RunningStats([1.0, 2.0])\n"
+                "rs.add(4.0)\n"
+                "assert isinstance(rs, toy.RunningStats) and rs.scaled(2.0) == [2.0, 4.0, 8.0]\n"
+                "assert toy.sub.triple([2.0, 5.0]) == [6.0, 15.0]\n"
+                "print('STANDALONE_OK')\n"
+            ),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "STANDALONE_OK" in proc.stdout
+
+    # Hand-edited `.py` without AUTO_EXPORT_MARKER must NOT be clobbered unless `force=True`
+    scale_py = out_dir / "src" / "toy" / "scale.py"
+    scale_py.write_text("# hand-edited\ndef scale(xs): return xs\n", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="hand-maintained"):
+        export_namespace(tmp_path, "toy", out_dir)
+    # CLI `--force` overwrites cleanly and prunes stale auto-exported files
+    stale_auto = out_dir / "src" / "toy" / "old_removed.py"
+    stale_auto.write_text("# Auto-exported by litlib from notebooks/toy/old.ipynb\n", encoding="utf-8")
+    assert cli_main(["export", "toy", "--out", str(out_dir), "--force", "--dir", str(tmp_path)]) == 0
+    assert not stale_auto.exists()
+
+
+def test_docs_spec_sync_html_and_preview(tmp_path: Path) -> None:
+    """`litlib docs` builds GitHub Pages HTML, auto-syncs/checks managed Markdown specs, and renders SolveIt preview."""
+    from litlib.docs import SPEC_END_MARKER, SPEC_START_MARKER, build_docs, preview_docs, sync_spec_file
+
+    write_notebook(
+        messages_to_notebook([{"msg_type": "note", "content": "# Toy Library\nTiny pure-$ demo library."}]),
+        tmp_path / "notebooks" / "toy" / "_index.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Scale numbers by factor."},
+                {"msg_type": "code", "content": "#| export\nout = [x * factor for x in xs]"},
+                {"msg_type": "code", "content": "assert len(out) == len(xs)"},
+                {"msg_type": "code", "content": "%return out -> list[float]"},
+            ],
+            inputs_spec="xs: list[float], factor: float = 2.0",
+        ),
+        tmp_path / "notebooks" / "toy" / "scale.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Double numbers via $.scale."},
+                {"msg_type": "code", "content": "%return $.scale(xs, factor=2.0) -> list[float]"},
+            ],
+            inputs_spec="xs: list[float]",
+        ),
+        tmp_path / "notebooks" / "toy" / "double.ipynb",
+    )
+
+    docs_out = tmp_path / "docs"
+    spec_file = tmp_path / "TOY_SPEC.md"
+    spec_file.write_text(
+        f"# Custom Intro\nKeep me!\n\n{SPEC_START_MARKER}\nold\n{SPEC_END_MARKER}\n\n## Footer\nKeep footer!\n",
+        encoding="utf-8",
+    )
+
+    # `--check` fails before sync
+    assert cli_main(["docs", "toy", "--spec", str(spec_file), "--check", "--dir", str(tmp_path)]) == 1
+    # Sync updates ONLY the managed block while preserving custom intro & footer
+    res = build_docs(tmp_path, "toy", docs_out, spec_out=spec_file)
+    assert res["pages"] == 3  # index + scale + double
+    assert (docs_out / ".nojekyll").is_file()
+    assert "Toy Library" in (docs_out / "index.html").read_text(encoding="utf-8")
+    scale_html = (docs_out / "scale.html").read_text(encoding="utf-8")
+    assert "Called by:" in scale_html and "$toy.double" in scale_html
+    assert "Examples &amp; Checks" in scale_html
+
+    spec_txt = spec_file.read_text(encoding="utf-8")
+    assert "Keep me!" in spec_txt and "Keep footer!" in spec_txt and "$toy.scale" in spec_txt
+    # `--check` now passes cleanly!
+    assert sync_spec_file(tmp_path, "toy", spec_file, check=True)["in_sync"] is True
+    assert cli_main(["docs", "toy", "--spec", str(spec_file), "--check", "--dir", str(tmp_path)]) == 0
+
+    # SolveIt inline HTML preview renders self-contained tabbed viewer
+    prev = preview_docs(tmp_path, "toy")
+    prev_html = prev._repr_html_()
+    assert "lt-docs-toy" in prev_html and "$scale" in prev_html and "$double" in prev_html
+
+
+def test_publish_and_builtin_litlib_commands(tmp_path: Path) -> None:
+    """`litlib publish` scaffolds workflows + tests export, and built-in `$_litlib.*` works via unified `$` syntax."""
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Add two numbers."},
+                {"msg_type": "code", "content": "%return a + b -> int"},
+            ],
+            inputs_spec="a: int, b: int = 1",
+        ),
+        tmp_path / "notebooks" / "calc" / "add.ipynb",
+    )
+
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+    # 1. Built-in `$_litlib."..."` search & `$_litlib.` Tab completion work (hidden from bare `$` / `$"..."`)
+    assert not any(h.call_name.startswith("_litlib") for h in rt.search("export"))
+    sys_hits = rt.search("export", prefix="_litlib")
+    assert any(h.call_name == "_litlib.export" for h in sys_hits)
+    _, comps = rt.complete_dollar("$_litlib.")
+    comp_names = {c[0] for c in comps}
+    assert {"search", "read", "extract", "mv", "archive", "clean", "export", "docs", "publish"} <= comp_names
+
+    # 2. Invoke built-in commands directly through `$` syntax (`$_litlib.export`, `$_litlib.docs`, `$_litlib.read`, `$_litlib.publish`)
+    assert "Add two numbers." in ip.run_cell('$_litlib.read("calc.add")')
+    pub_out = tmp_path / "published_calc"
+    pub_res = ip.run_cell(f'$_litlib.publish("calc", {str(pub_out)!r}, pypi=True)')
+    assert pub_res["package"] == "calc"
+    assert (pub_out / "src" / "calc" / "add.py").is_file()
+    assert (pub_out / "docs" / "index.html").is_file()
+    assert (pub_out / ".github" / "workflows" / "publish.yml").is_file()
+    assert (pub_out / ".github" / "workflows" / "pages.yml").is_file()
+    assert pub_res["pypi_pending_publisher"]["workflow_name"] == "publish.yml"
+
+    # `$_litlib.docs("calc")` with no out_dir returns live SolveIt `DocsPreview`!
+    prev = ip.run_cell('$_litlib.docs("calc")')
+    assert "lt-docs-calc" in prev._repr_html_()
+
+    # CLI `litlib publish --dry-run` works cleanly
+    assert cli_main(["publish", "calc", "--out", str(tmp_path / "dry_pub"), "--pypi", "--dry-run", "--dir", str(tmp_path)]) == 0
+    assert not (tmp_path / "dry_pub").exists()
 
     unload_ipython_extension(ip)
 
