@@ -393,8 +393,15 @@ def test_bm25_subtoken_maxsim_search_and_prefix_filtering(tmp_path: Path) -> Non
         messages_to_notebook([{"msg_type": "code", "content": "%return [x for x in raw if x > 0]"}], inputs_spec="raw"),
         tmp_path / "notebooks" / "qa" / "clean_pos.ipynb",
     )
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return x + 100"}], inputs_spec="x"),
+        tmp_path / "notebooks" / "qa" / "outer.ipynb",
+    )
     res_pos = idx.search("filter positive numbers", prefix="qa")
     assert res_pos and res_pos[0].call_name == "qa.clean_pos"
+    # Dotted exact query `$"qa.outer"` must NOT dump every other `qa.*` sibling!
+    res_exact = idx.search("qa.outer")
+    assert [h.call_name for h in res_exact] == ["qa.outer"]
     # Unrelated query still returns 0 hits (no noise!)
     assert len(idx.search("completely unrelated query", prefix="qa")) == 0
 

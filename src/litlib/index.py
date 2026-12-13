@@ -413,18 +413,22 @@ class NotebookIndex:
             note_sim = _subtoken_maxsim(q_tokens, e.note_tokens)
             code_sim = _subtoken_maxsim(q_tokens, e.code_tokens)
             maxsim_scores[e.call_name] = max(name_sim, 0.9 * note_sim, 0.8 * code_sim)
-            peak_name_scores[e.call_name] = _peak_name_sim(q_tokens, e.name_tokens)
+            leaf_tokens = _subtokenize(e.call_name.rsplit(".", 1)[-1])
+            peak_name_scores[e.call_name] = _peak_name_sim(q_tokens, leaf_tokens)
 
-        # 3. Reciprocal Rank Fusion (RRF)
+        # 3. Reciprocal Rank Fusion (RRF) with relative tail pruning so e.g. `$"qa.outer"` doesn't dump every `qa.*`
         r_bm25 = {k: i + 1 for i, (k, _) in enumerate(sorted(bm25_scores.items(), key=lambda kv: (-kv[1], kv[0])))}
         r_ms = {k: i + 1 for i, (k, _) in enumerate(sorted(maxsim_scores.items(), key=lambda kv: (-kv[1], kv[0])))}
         rrf_k = 60.0
+        top_ms = max(maxsim_scores.values(), default=0.0)
 
         ranked: list[SearchHit] = []
         for e in docs:
             bs = bm25_scores[e.call_name]
             ms = maxsim_scores[e.call_name]
             if bs <= 0.0 and ms < 0.35 and peak_name_scores[e.call_name] < 0.85:
+                continue
+            if top_ms >= 0.75 and ms < 0.55 * top_ms:
                 continue
             fused = (1.0 / (rrf_k + r_bm25[e.call_name]) if bs > 0 else 0.0) + (1.0 / (rrf_k + r_ms[e.call_name]))
             ranked.append(SearchHit(e.call_name, e.rel_path, e.signature, e.lead, round(fused, 5), round(bs, 4), round(ms, 4)))
