@@ -2269,13 +2269,25 @@ def test_ai_scratchpad_prompt_and_caching(tmp_path: Path) -> None:
     assert getattr(cached, "cached", False) is True
     assert "cached `$?` result" in cached._repr_markdown_()
 
-    # 4. `$?!"summarize xs"` bypasses cache and re-unfolds cleanly; cells marked `exported=1` stay promoted in main dialog!
-    m_force = dh.add_msg('val = $?!"summarize xs"', msg_type="code")
-    dh.current_id = m_force
+    # 4. `$?!"summarize xs"` at the SAME context REOPENS the saved scratchpad inline WITHOUT auto-running the prompt!
+    run_calls_before = len(dh.run_cells_calls)
+    dh.current_id = m_call
+    ip.run_cell('ans = $?!"summarize xs"')
+    assert len(rt._frame_stack) == 1
+    assert len(dh.run_cells_calls) == run_calls_before  # did NOT auto-burn an LLM call!
+    reopened_prompt = next(m for m in dh.msgs if m.get("msg_type") == "prompt")
+    assert reopened_prompt["output"] == "List `xs` has 3 integers summing to 6."  # prior AI reply preserved!
+    # `%revert` closes the reopened scratchpad cleanly without disturbing the cache!
+    ip.run_cell("%revert")
+    assert len(rt._frame_stack) == 0
+    assert len(dh.msgs) == 2
+
+    # 5. Reopen again to iterate: add an unexported scratch cell + promoted `exported=1` Note & Code cells,
+    #    update `%return` to return a JSON dict, and approve with `%return`!
+    dh.current_id = m_call
     ip.run_cell('val = $?!"summarize xs"')
     assert len(rt._frame_stack) == 1
     prompt_m2 = next(m for m in dh.msgs if m.get("msg_type") == "prompt")
-    # Inside the scratchpad: 1 unexported scratch cell (should fold away) + 1 exported Note + 1 exported Code cell (should stay!)
     m_tmp = dh.add_msg("# scratch check\nlen(xs)", msg_type="code", msgid=prompt_m2["id"], position="after", exported=0)
     m_prom_note = dh.add_msg("Summary note promoted to main dialog.", msg_type="note", msgid=m_tmp, position="after", exported=1)
     m_prom_code = dh.add_msg("#| export\ntotal = sum(xs)", msg_type="code", msgid=m_prom_note, position="after", exported=0)
@@ -2289,7 +2301,7 @@ def test_ai_scratchpad_prompt_and_caching(tmp_path: Path) -> None:
     assert m_tmp not in remaining_ids and prompt_m2["id"] not in remaining_ids
 
     # Cached JSON result round-trips on the next non-forced `$?"summarize xs"` at the same context!
-    dh.current_id = m_force
+    dh.current_id = m_call
     assert ip.run_cell('$?"summarize xs"') == {"count": 3, "sum": 6}
     assert len(rt._frame_stack) == 0
 

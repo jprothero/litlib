@@ -542,7 +542,7 @@ class _LitlibAnswer(str):
     def _repr_markdown_(self) -> str:
         body = str(self)
         if getattr(self, "cached", False):
-            return f"{body}\n\n---\n<sub>⚡ cached `$?` result (`{getattr(self, 'cache_key', '')}`) — re-run with `$?!\"...\"` to re-query</sub>"
+            return f"{body}\n\n---\n<sub>⚡ cached `$?` result (`{getattr(self, 'cache_key', '')}`) — reopen with `$?!\"...\"` to inspect or iterate</sub>"
         return body
 
 
@@ -1091,7 +1091,18 @@ class LitlibRuntime:
                 return val
 
         # 2. Unfold an ephemeral AI scratchpad frame right below the caller using SolveIt's own native Prompt cell!
+        #    - If `$?!"..."` and a cached scratchpad exists, REOPEN its saved history inline WITHOUT auto-running
+        #      the prompt cell (symmetric with `$!fn(...)`), so the user can inspect, tweak, re-run, or `%revert`.
+        #    - Otherwise create a fresh scratchpad and auto-run the SolveIt Prompt cell.
         #    Shallow-copy parent RAM so the scratchpad can inspect live objects without leaking temp vars back out.
+        existing_msgs: list[dict[str, Any]] = []
+        if _force and cache_path.is_file():
+            try:
+                existing_msgs = notebook_to_messages(read_notebook(cache_path))
+            except Exception:
+                existing_msgs = []
+        reopening = bool(existing_msgs)
+
         fid = uuid.uuid4().hex[:8]
         saved_ns: dict[str, Any] = {}
         if self.ip is not None:
@@ -1105,10 +1116,12 @@ class LitlibRuntime:
         header_msgid: str | None = None
         footer_msgid: str | None = None
         prompt_msgid: str | None = None
+        focus_msgid: str | None = None
         if self.dh.available:
+            status_lbl = "reopened scratchpad" if reopening else "ephemeral AI scratchpad"
             header_text = (
-                f'#### ↳ `$?` "{short_prompt}" *(ephemeral AI scratchpad)*\n'
-                "Review the AI reply & run scratch checks; approve with `%return` (or `%return <expr>`), or `%revert`."
+                f'#### ↳ `$?` "{short_prompt}" *({status_lbl})*\n'
+                "Review/iterate & run scratch checks; approve with `%return` (or `%return <expr>`), or `%revert`."
             )
             footer_text = "#### ↰ end `$?`"
             header_msgid = await self.dh.add_msg(
@@ -1119,29 +1132,75 @@ class LitlibRuntime:
                 meta={"litlib_frame": fid, "litlib_role": "header", "litlib_call": "$?"},
             )
             inserted.append(header_msgid)
-            footer_msgid = await self.dh.add_msg(
-                footer_text,
-                msg_type="note",
-                msgid=header_msgid,
-                position="after",
-                skipped=1,
-                meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": "$?"},
-            )
-            ret_msgid = await self.dh.add_msg(
-                "%return",
-                msg_type="code",
-                msgid=header_msgid,
-                position="after",
-                meta={"litlib_frame": fid, "litlib_role": "return"},
-            )
-            prompt_msgid = await self.dh.add_msg(
-                prompt_text,
-                msg_type="prompt",
-                msgid=header_msgid,
-                position="after",
-                meta={"litlib_frame": fid, "litlib_role": "ai_prompt"},
-            )
-            inserted.extend([prompt_msgid, ret_msgid, footer_msgid])
+            if reopening:
+                anchor = header_msgid
+                has_ret = False
+                for cell_msg in existing_msgs:
+                    if cell_msg["msg_type"] == "code" and any(
+                        parse_return_line(ln) is not None for ln in str(cell_msg["content"]).splitlines()
+                    ):
+                        has_ret = True
+                    mid = await self.dh.add_msg(
+                        cell_msg["content"],
+                        msg_type=cell_msg["msg_type"],
+                        msgid=anchor,
+                        position="after",
+                        output=cell_msg["output"],
+                        exported=cell_msg["exported"],
+                        skipped=cell_msg["skipped"],
+                        i_collapsed=cell_msg["i_collapsed"],
+                        o_collapsed=cell_msg["o_collapsed"],
+                        heading_collapsed=cell_msg["heading_collapsed"],
+                        pinned=cell_msg["pinned"],
+                        meta={"litlib_frame": fid, "litlib_role": "body"},
+                    )
+                    inserted.append(mid)
+                    if focus_msgid is None:
+                        focus_msgid = mid
+                    anchor = mid
+                if not has_ret:
+                    ret_mid = await self.dh.add_msg(
+                        "%return",
+                        msg_type="code",
+                        msgid=anchor,
+                        position="after",
+                        meta={"litlib_frame": fid, "litlib_role": "return"},
+                    )
+                    inserted.append(ret_mid)
+                    anchor = ret_mid
+                footer_msgid = await self.dh.add_msg(
+                    footer_text,
+                    msg_type="note",
+                    msgid=anchor,
+                    position="after",
+                    skipped=1,
+                    meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": "$?"},
+                )
+                inserted.append(footer_msgid)
+            else:
+                footer_msgid = await self.dh.add_msg(
+                    footer_text,
+                    msg_type="note",
+                    msgid=header_msgid,
+                    position="after",
+                    skipped=1,
+                    meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": "$?"},
+                )
+                ret_msgid = await self.dh.add_msg(
+                    "%return",
+                    msg_type="code",
+                    msgid=header_msgid,
+                    position="after",
+                    meta={"litlib_frame": fid, "litlib_role": "return"},
+                )
+                prompt_msgid = await self.dh.add_msg(
+                    prompt_text,
+                    msg_type="prompt",
+                    msgid=header_msgid,
+                    position="after",
+                    meta={"litlib_frame": fid, "litlib_role": "ai_prompt"},
+                )
+                inserted.extend([prompt_msgid, ret_msgid, footer_msgid])
 
         frame = ActiveFrame(
             frame_id=fid,
@@ -1161,18 +1220,32 @@ class LitlibRuntime:
         self._frame_stack.append(frame)
         self._save_checkpoint()
 
-        if self.dh.available and prompt_msgid:
-            p_mid = prompt_msgid
+        if self.dh.available:
+            if prompt_msgid:
+                p_mid = prompt_msgid
 
-            async def _trigger_ai_prompt() -> None:
-                await self.dh.run_cells(p_mid)
+                async def _trigger_ai_prompt() -> None:
+                    await self.dh.run_cells(p_mid)
 
-            await self._aschedule_post_run(_trigger_ai_prompt)
+                await self._aschedule_post_run(_trigger_ai_prompt)
+            elif focus_msgid:
+                f_mid = focus_msgid
 
-        card = _LitlibCard(
-            f'↳ AI scratchpad `$?` "{short_prompt}"',
-            "Running SolveIt Prompt cell inline (temp vars isolated). Review & run `%return` to approve or `%revert`.",
-        )
+                async def _focus_reopened() -> None:
+                    await self.dh.focus_cell(f_mid, edit=False, frame_id=fid)
+
+                await self._aschedule_post_run(_focus_reopened)
+
+        if reopening:
+            card = _LitlibCard(
+                f'↳ Reopened AI scratchpad `$?!` "{short_prompt}"',
+                "Loaded saved scratchpad inline (not auto-run). Re-run prompt, iterate, `%return` to save, or `%revert`.",
+            )
+        else:
+            card = _LitlibCard(
+                f'↳ AI scratchpad `$?` "{short_prompt}"',
+                "Running SolveIt Prompt cell inline (temp vars isolated). Review & run `%return` to approve or `%revert`.",
+            )
         if self._pause_exc_registered:
             try:
                 from IPython.display import display
