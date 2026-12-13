@@ -2302,3 +2302,69 @@ class LitlibRuntime:
             await self.dh.del_msgs(ordered_ids)
             return f"Extracted {len(ordered_ids)} cell(s) -> `${call_name}{sig_disp}` and replaced with `{call_line}`."
         return f"Extracted {len(ordered_ids)} cell(s) -> `${call_name}{sig_disp}` (call with `{call_line}`)."
+
+    async def amove(
+        self,
+        src: str,
+        dst: str,
+        *,
+        dry_run: bool = False,
+        force: bool = False,
+    ) -> str:
+        """Move/rename a notebook or folder under `notebooks/`, updating the live dialog via dialoghelper."""
+        from litlib.resolver import move_notebooks, rewrite_call_refs
+
+        cur_dlg_str = self._current_dialog_path()
+        cur_dlg_path = Path(cur_dlg_str).resolve() if cur_dlg_str else None
+        skip_paths = {cur_dlg_path} if (cur_dlg_path and self.dh.available) else None
+
+        res = move_notebooks(
+            self.root_dir,
+            src,
+            dst,
+            notebooks_dir=self.config.notebooks_dir,
+            dry_run=dry_run,
+            force=force,
+            skip_paths=skip_paths,
+        )
+
+        rename_map: dict[str, str] = res.get("rename_map") or {}
+        live_updated: list[str] = []
+        if rename_map and self.dh.available:
+            msgs = await self.dh.find_msgs()
+            for m in msgs:
+                if m.get("msg_type") != "code" or m.get("skipped"):
+                    continue
+                mid = m.get("id")
+                old_text = str(m.get("content") or "")
+                if not mid or "$" not in old_text:
+                    continue
+                new_text = rewrite_call_refs(
+                    old_text,
+                    rename_map,
+                    self.root_dir,
+                    notebooks_dir=self.config.notebooks_dir,
+                    current_dialog=cur_dlg_path,
+                )
+                if new_text != old_text:
+                    live_updated.append(mid)
+                    if not dry_run:
+                        await self.dh.update_msg(mid, content=new_text)
+
+        if not dry_run and res["moved"]:
+            self.index.refresh()
+
+        lines: list[str] = []
+        verb = "Would move" if dry_run else "Moved"
+        for item in res["moved"]:
+            lines.append(f"  {item['src']} -> {item['dst']} (${item['old_call_name']} -> ${item['new_call_name']})")
+        for c in res["updated_callers"]:
+            c_verb = "Would update" if dry_run else "Updated"
+            lines.append(f"  {c_verb} caller: {c}")
+        if live_updated:
+            c_verb = "Would update" if dry_run else "Updated"
+            lines.append(f"  {c_verb} {len(live_updated)} cell(s) in current dialog live via dialoghelper")
+        for b in res["blocked"]:
+            lines.append(f"  Skipped {b} (already exists; pass force=True to overwrite)")
+        lines.append(f"{verb} {len(res['moved'])} notebook(s).")
+        return "\n".join(lines)

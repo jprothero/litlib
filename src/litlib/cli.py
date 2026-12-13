@@ -17,6 +17,7 @@ from litlib.resolver import (
     archive_notebooks,
     clean_notebook_file,
     iter_notebooks,
+    move_notebooks,
     read_notebook,
     restore_notebooks,
     write_notebook,
@@ -108,14 +109,15 @@ def _build_managed_craft_cells(
         "- **Call & edit inline:**\n"
         "  - `res = $name(args...)` runs the compiled callable. If missing — or if the body raises a runtime error — it unfolds inline right below the call in a strictly isolated Python scope (no hidden parent globals, no leaked temp vars). Call-boundary argument/type errors raise `TypeError` without unfolding.\n"
         "  - `$!name(args...)` unfolds an existing sub-notebook inline with its full literate history to edit or update its signature.\n"
-        "  - Inside an unfolded frame (bounded by `#### ↳` and `#### ↰ end`), finish with `%return <expr>` (or `%return <expr> -> ReturnType` for runtime return-type checking) to save a git-clean `.ipynb`, compile, index, and clean up. Cancel with `%revert`.\n"
+        "  - Inside an unfolded frame (bounded by `#### ↳` and `#### ↰ end`), edit the existing `%return` cell in place (rather than adding a second `%return` cell) and finish with `%return <expr>` (or `%return <expr> -> ReturnType` for runtime return-type checking) to save a git-clean `.ipynb`, compile, index, and clean up. Cancel with `%revert`.\n"
         "- **Parameters, types & selective export:**\n"
         "  - When creating a new sub-notebook or adding parameters via `$!`, positional arguments must be named variables/attributes (not bare literals) or keyword args (`factor=2` infers a literal default; `factor=f` stays required). Optional types can be written inline right at the call site (`$scale(xs: list[float], factor: float = 2.0) -> list[float]`) — `$` asserts they match an existing helper while `$!` updates them (or edit `# inputs:` / `%return ... -> T` inside the unfolded frame).\n"
         "  - Toggle SolveIt's **Export** flag (`#| export`) on core implementation cells so `$` calls compile only exported cells while keeping scratch checks/tests colocated in the `.ipynb`.\n"
         "- **Discovery & refactoring tools (stay in `$` space — avoid opening raw `.ipynb` paths):**\n"
         "  - Check existing helpers first with `&litlib_search(query, prefix='')` (or `$\"query\"` / `$prefix.\"query\"` in code) and inspect with `&litlib_read('stats.zscore')`.\n"
         "  - To refactor existing dialog cells into a sub-notebook, call `&litlib_extract(name, msg_ids, inputs='...', return_expr='...', return_type='', assign='', note='')` — it validates syntax, saves a git-clean `.ipynb`, compiles, indexes, and replaces those cells with `assign = $name(...)` atomically (ensure all needed `import`s are included in the extracted cells since sub-notebooks run in strict scope).\n"
-        "- **Style:** Keep the main dialog concise and narrative-driven. When a multi-step block is reusable, testable on its own, or starts crowding the dialog, suggest extracting it into a `$folder.name(...)` helper with a 1-line Markdown description note (which shows up in search) and explicit `-> ReturnType` where useful."
+        "  - To move/rename a sub-notebook or folder without clobbering the live dialog, call `&litlib_mv(src, dst, dry_run=False, force=False)` — it moves the files, rewrites `$` callers on disk and in the current dialog via dialoghelper, and refreshes the index.\n"
+        "- **Style:** Keep the main dialog concise and narrative-driven. Default to the human-in-the-loop `$` cycle (scaffold via `$name(...)`, edit inline, `%return`) rather than writing `.ipynb` files directly. When a multi-step block is reusable, testable on its own, or starts crowding the dialog, suggest extracting it into a `$folder.name(...)` helper with a 1-line Markdown description note (which shows up in search) and explicit `-> ReturnType` where useful."
     )
     guide_cell = new_markdown_cell(guide_text)
     guide_cell.metadata["solveit"] = {
@@ -382,6 +384,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_arch.add_argument("--force", action="store_true", help="Archive even if live callers exist (or overwrite on --restore)")
     p_arch.add_argument("--dir", default=".", help="Workspace directory")
 
+    p_mv = sub.add_parser(
+        "mv",
+        help="Move/rename a notebook or folder under notebooks/, rewriting $ callers and refreshing the index",
+    )
+    p_mv.add_argument("src", help="Source notebook or folder (dotted name or path under notebooks/)")
+    p_mv.add_argument("dst", help="Destination notebook or folder (dotted name or path under notebooks/)")
+    p_mv.add_argument("-n", "--dry-run", action="store_true", help="Preview moves and caller rewrites without writing")
+    p_mv.add_argument("--force", action="store_true", help="Overwrite existing destination notebook(s)")
+    p_mv.add_argument("--dir", default=".", help="Workspace directory")
+
     return p
 
 
@@ -487,6 +499,31 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {item['src']} -> {item['dst']}")
         for cname, callers in res["blocked"].items():
             print(f"  Skipped ${cname} (referenced by: {', '.join(callers)}; pass --force to archive anyway)")
+        if not args.dry_run and items:
+            NotebookIndex(root, notebooks_dir=cfg.notebooks_dir).refresh()
+        print(f"{verb} {len(items)} notebook(s).")
+        return 0
+
+    if args.command == "mv":
+        cfg = load_config(args.dir)
+        root = Path(args.dir).resolve()
+        res = move_notebooks(
+            root,
+            args.src,
+            args.dst,
+            notebooks_dir=cfg.notebooks_dir,
+            dry_run=bool(args.dry_run),
+            force=bool(args.force),
+        )
+        items = res["moved"]
+        verb = "Would move" if args.dry_run else "Moved"
+        for item in items:
+            print(f"  {item['src']} -> {item['dst']} (${item['old_call_name']} -> ${item['new_call_name']})")
+        for c in res["updated_callers"]:
+            c_verb = "Would update" if args.dry_run else "Updated"
+            print(f"  {c_verb} caller: {c}")
+        for b in res["blocked"]:
+            print(f"  Skipped {b} (already exists; pass --force to overwrite)")
         if not args.dry_run and items:
             NotebookIndex(root, notebooks_dir=cfg.notebooks_dir).refresh()
         print(f"{verb} {len(items)} notebook(s).")

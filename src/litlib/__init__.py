@@ -140,10 +140,20 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
             overwrite=overwrite,
         )
 
+    async def litlib_mv(
+        src: str,
+        dst: str,
+        dry_run: bool = False,
+        force: bool = False,
+    ) -> str:
+        """Move/rename a sub-notebook or folder under `notebooks/`, rewriting `$` callers (updating the live dialog safely) and refreshing the index."""
+        return await rt.amove(src, dst, dry_run=dry_run, force=force)
+
     ip.user_ns["__litlib__"] = rt
     ip.user_ns["litlib_search"] = litlib_search
     ip.user_ns["litlib_read"] = litlib_read
     ip.user_ns["litlib_extract"] = litlib_extract
+    ip.user_ns["litlib_mv"] = litlib_mv
     # Re-snapshot baseline AFTER injecting our globals so strict frame isolation preserves them
     rt.snapshot_baseline_ns()
 
@@ -195,3 +205,4 @@ def unload_ipython_extension(ip: Any) -> None:
     ip.user_ns.pop("litlib_search", None)
     ip.user_ns.pop("litlib_read", None)
     ip.user_ns.pop("litlib_extract", None)
+    ip.user_ns.pop("litlib_mv", None)

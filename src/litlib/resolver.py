@@ -710,3 +710,165 @@ def restore_notebooks(
             _prune_empty_parents(p, archive_root)
 
     return {"restored": restored, "blocked": blocked, "dry_run": dry_run}
+
+
+_CALL_REWRITE_RE = re.compile(r"(\$!?)([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(\s*\()")
+
+
+def _norm_nb_rel(raw: str, notebooks_dir: str = "notebooks") -> str:
+    s = str(raw or "").strip().lstrip("$!").strip("/")
+    prefix = f"{notebooks_dir.strip('/')}/"
+    if s.startswith(prefix):
+        s = s[len(prefix) :]
+    if s.endswith(".ipynb"):
+        s = s[:-6]
+    return s.replace(".", "/").strip("/")
+
+
+def _iter_all_notebooks_for_rewrite(nb_root: Path) -> list[Path]:
+    """Walk all `.ipynb` files under `nb_root` (including `_`-prefixed dialogs, excluding `_archive` & skip dirs)."""
+    if not nb_root.exists():
+        return []
+    out: list[Path] = []
+    for cur, dirnames, filenames in os.walk(nb_root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and d != ARCHIVE_DIRNAME)
+        for fn in sorted(filenames):
+            if fn.endswith(".ipynb"):
+                out.append(Path(cur) / fn)
+    return out
+
+
+def rewrite_call_refs(
+    text: str,
+    rename_map: dict[str, str],
+    root_dir: Path | str,
+    *,
+    notebooks_dir: str = "notebooks",
+    current_dialog: Path | str | None = None,
+) -> str:
+    """Rewrite `$` / `$!` calls in `text` according to `rename_map` (`{old_call_name: new_call_name}`)."""
+    if not rename_map or "$" not in text:
+        return text
+    root = Path(root_dir).resolve()
+
+    def _repl(m: re.Match[str]) -> str:
+        prefix, raw_ref, suffix = m.group(1), m.group(2), m.group(3)
+        _, resolved_name = resolve_notebook_path(
+            raw_ref,
+            root,
+            notebooks_dir=notebooks_dir,
+            current_dialog=str(current_dialog) if current_dialog is not None else None,
+        )
+        new_name = rename_map.get(resolved_name)
+        return f"{prefix}{new_name}{suffix}" if new_name else m.group(0)
+
+    return _CALL_REWRITE_RE.sub(_repl, text)
+
+
+def move_notebooks(
+    root_dir: Path | str,
+    src: str,
+    dst: str,
+    *,
+    notebooks_dir: str = "notebooks",
+    dry_run: bool = False,
+    force: bool = False,
+    skip_paths: set[Path] | None = None,
+) -> dict[str, Any]:
+    """Move/rename a notebook or folder under `<notebooks_dir>/`, rewriting `$` callers and pruning cache."""
+    root = Path(root_dir).resolve()
+    nb_root = notebooks_root(root, notebooks_dir)
+    src_rel = _norm_nb_rel(src, notebooks_dir)
+    dst_rel = _norm_nb_rel(dst, notebooks_dir)
+    if not src_rel or not dst_rel:
+        raise ValueError("Both source and destination must be non-empty.")
+
+    src_dir = nb_root / src_rel
+    src_file = nb_root / f"{src_rel}.ipynb"
+    dst_dir = nb_root / dst_rel
+    dst_file = nb_root / f"{dst_rel}.ipynb"
+
+    pairs: list[tuple[Path, Path]] = []
+    if src_dir.is_dir():
+        for cur, dirnames, filenames in os.walk(src_dir):
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+            for fn in sorted(filenames):
+                if fn.endswith(".ipynb"):
+                    p = Path(cur) / fn
+                    pairs.append((p, dst_dir / p.relative_to(src_dir)))
+    elif src_file.is_file():
+        target = (dst_dir / src_file.name) if dst_dir.is_dir() else dst_file
+        pairs.append((src_file, target))
+    else:
+        raise FileNotFoundError(f"Source not found under {notebooks_dir}/: {src}")
+
+    moved: list[dict[str, str]] = []
+    blocked: list[str] = []
+    rename_map: dict[str, str] = {}
+    path_map: dict[Path, Path] = {}
+
+    for p_src, p_dst in pairs:
+        if p_src.resolve() == p_dst.resolve():
+            continue
+        dst_posix = p_dst.resolve().relative_to(nb_root).as_posix()
+        if p_dst.exists() and not force:
+            blocked.append(dst_posix)
+            continue
+        old_name = call_name_from_path(p_src, root, notebooks_dir)
+        new_name = call_name_from_path(p_dst, root, notebooks_dir)
+        src_posix = p_src.resolve().relative_to(nb_root).as_posix()
+        moved.append({"old_call_name": old_name, "new_call_name": new_name, "src": src_posix, "dst": dst_posix})
+        rename_map[old_name] = new_name
+        path_map[p_src.resolve()] = p_dst.resolve()
+
+    updated_callers: list[str] = []
+    caller_updates: list[tuple[Path, NotebookNode]] = []
+    skip_set = {Path(p).resolve() for p in (skip_paths or ())}
+    if rename_map:
+        for nb_path in _iter_all_notebooks_for_rewrite(nb_root):
+            if nb_path.resolve() in skip_set:
+                continue
+            try:
+                nb = read_notebook(nb_path)
+            except Exception:
+                continue
+            changed = False
+            for cell in nb.cells:
+                if cell.cell_type != "code" or _cell_is_prompt(cell) or _cell_is_skipped(cell):
+                    continue
+                src_text = str(cell.source or "")
+                new_text = rewrite_call_refs(
+                    src_text,
+                    rename_map,
+                    root,
+                    notebooks_dir=notebooks_dir,
+                    current_dialog=nb_path,
+                )
+                if new_text != src_text:
+                    cell.source = new_text
+                    changed = True
+            if changed:
+                final_path = path_map.get(nb_path.resolve(), nb_path.resolve())
+                updated_callers.append(final_path.relative_to(nb_root).as_posix())
+                caller_updates.append((final_path, nb))
+
+    if not dry_run:
+        for p_src, p_dst in path_map.items():
+            old_name = call_name_from_path(p_src, root, notebooks_dir)
+            p_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(p_src), str(p_dst))
+            _prune_empty_parents(p_src, nb_root)
+            compiled_py = root / ".litlib_cache" / "compiled" / f"{old_name.replace('.', '/')}.py"
+            if compiled_py.is_file():
+                compiled_py.unlink()
+                _prune_empty_parents(compiled_py, root / ".litlib_cache" / "compiled")
+        for final_path, nb in caller_updates:
+            write_notebook(clean_notebook(nb), final_path)
+
+    return {
+        "moved": moved,
+        "updated_callers": sorted(updated_callers),
+        "blocked": blocked,
+        "dry_run": dry_run,
+        "rename_map": rename_map,
+    }
