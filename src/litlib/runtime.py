@@ -20,11 +20,13 @@ from typing import Any
 from litlib.config import LitlibConfig, detect_workspace_root, load_config, save_config
 from litlib.index import NotebookIndex, SearchResults, read_subnotebook_markdown
 from litlib.resolver import (
+    call_name_from_path,
     compile_notebook,
     extract_notebook_signature,
     load_compiled_entry,
     messages_to_notebook,
     notebook_to_messages,
+    notebooks_root,
     read_notebook,
     resolve_notebook_path,
     write_notebook,
@@ -268,6 +270,40 @@ class DialogHelperBridge:
         if not hasattr(self._dh, "browser"):
             return
         await self._acall("browser", self._KEY_TRACKER_JS, wait=False)
+
+    async def show_standalone_signature_pill(self, signature_label: str) -> None:
+        """Show a subtle, dismissible floating signature pill when a sub-notebook is opened standalone in SolveIt."""
+        if not hasattr(self._dh, "browser") or not signature_label:
+            return
+        js = r"""
+        const text = %s;
+        let pill = document.getElementById("litlib-sig-pill");
+        if (!pill) {
+            pill = document.createElement("div");
+            pill.id = "litlib-sig-pill";
+            pill.style.cssText = [
+                "position:fixed", "right:16px", "bottom:16px", "z-index:9999",
+                "display:inline-flex", "align-items:center", "gap:8px",
+                "padding:6px 11px", "border-radius:999px",
+                "background:rgba(30,27,75,0.92)", "color:#eef2ff",
+                "border:1px solid rgba(165,180,252,0.4)",
+                "box-shadow:0 4px 14px rgba(0,0,0,0.22)",
+                "font-family:ui-monospace,SFMono-Regular,Menlo,monospace",
+                "font-size:12px", "line-height:1.2",
+            ].join(";");
+            document.body.appendChild(pill);
+        }
+        pill.textContent = "";
+        const span = document.createElement("span");
+        span.textContent = text;
+        const close = document.createElement("button");
+        close.textContent = "×";
+        close.title = "Dismiss";
+        close.style.cssText = "background:none;border:none;color:#c7d2fe;cursor:pointer;font-size:14px;padding:0 2px;line-height:1;";
+        close.onclick = () => pill.remove();
+        pill.append(span, close);
+        """ % json.dumps(signature_label)
+        await self._acall("browser", js, wait=False)
 
     async def focus_cell(
         self,
@@ -629,6 +665,34 @@ class LitlibRuntime:
 
     def _current_dialog_path(self) -> str | None:
         return os.environ.get("JUPYGATE_KERNEL_PATH") or None
+
+    def standalone_signature_label(self) -> str | None:
+        """If the current SolveIt dialog is a sub-notebook inside `<notebooks_dir>/`, return `$name(sig) -> T`."""
+        dlg = self._current_dialog_path()
+        if not dlg:
+            return None
+        nb_path = Path(dlg)
+        if not nb_path.is_absolute():
+            nb_path = (self.root_dir / nb_path).resolve()
+        else:
+            nb_path = nb_path.resolve()
+        if not nb_path.is_file() or nb_path.suffix != ".ipynb" or nb_path.name == "CRAFT.ipynb":
+            return None
+        nb_root = notebooks_root(self.root_dir, self.config.notebooks_dir)
+        try:
+            nb_path.relative_to(nb_root)
+        except ValueError:
+            return None
+        try:
+            nb = read_notebook(nb_path)
+            parsed_in, ret_type = extract_notebook_signature(nb)
+        except Exception:
+            return None
+        cname = call_name_from_path(nb_path, self.root_dir, self.config.notebooks_dir)
+        sig = parsed_in.signature_str() if parsed_in else "()"
+        if ret_type:
+            sig = f"{sig} -> {ret_type}"
+        return f"${cname}{sig}"
 
     def _checkpoint_file(self) -> Path:
         slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", self._current_dialog_path() or "default")

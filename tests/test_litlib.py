@@ -384,6 +384,31 @@ def test_bm25_subtoken_maxsim_search_and_prefix_filtering(tmp_path: Path) -> Non
     assert len(res_io) == 1 and res_io[0].call_name == "io.parse_csv"
     assert len(idx.search("parse", prefix="stats")) == 0
 
+    # Strong name-token match (`positive` <-> `pos` in `clean_pos`) surfaces even in a 3-word query with no notes!
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return [x for x in raw if x > 0]"}], inputs_spec="raw"),
+        tmp_path / "notebooks" / "qa" / "clean_pos.ipynb",
+    )
+    res_pos = idx.search("filter positive numbers", prefix="qa")
+    assert res_pos and res_pos[0].call_name == "qa.clean_pos"
+    # Unrelated query still returns 0 hits (no noise!)
+    assert len(idx.search("completely unrelated query", prefix="qa")) == 0
+
+    # Standalone sub-notebook signature label resolves from metadata when opened directly
+    rt = LitlibRuntime(root_dir=tmp_path)
+    import os
+    old_kpath = os.environ.get("JUPYGATE_KERNEL_PATH")
+    try:
+        os.environ["JUPYGATE_KERNEL_PATH"] = "notebooks/qa/clean_pos.ipynb"
+        assert rt.standalone_signature_label() == "$qa.clean_pos(raw)"
+        os.environ["JUPYGATE_KERNEL_PATH"] = "qa_run.ipynb"
+        assert rt.standalone_signature_label() is None
+    finally:
+        if old_kpath is None:
+            os.environ.pop("JUPYGATE_KERNEL_PATH", None)
+        else:
+            os.environ["JUPYGATE_KERNEL_PATH"] = old_kpath
+
 
 # ---------------------------------------------------------------------------
 # 4. Full Mode A Inline Lifecycle Tests (Mock SolveIt + IPython)

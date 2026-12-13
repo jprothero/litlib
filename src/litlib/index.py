@@ -80,6 +80,26 @@ def _subtoken_maxsim(query_tokens: list[str], doc_tokens: list[str]) -> float:
     return total / len(query_tokens)
 
 
+def _peak_name_sim(query_tokens: list[str], name_tokens: list[str]) -> float:
+    """Strongest single-token similarity against `>= 3`-char name tokens (catches e.g. `positive` <-> `pos`)."""
+    cand = [dt for dt in dict.fromkeys(name_tokens) if len(dt) >= 3]
+    if not query_tokens or not cand:
+        return 0.0
+    d_grams = [(dt, _char_trigrams(dt)) for dt in cand]
+    peak = 0.0
+    for qt in query_tokens:
+        if len(qt) < 3:
+            continue
+        qg = _char_trigrams(qt)
+        for dt, dg in d_grams:
+            sc = _token_sim(qt, qg, dt, dg)
+            if sc > peak:
+                peak = sc
+                if peak >= 1.0:
+                    return 1.0
+    return peak
+
+
 @dataclass
 class IndexedEntry:
     call_name: str
@@ -118,6 +138,26 @@ class IndexedEntry:
             code_tokens=list(data.get("code_tokens") or []),
             updated_at=float(data.get("updated_at", 0.0)),
         )
+
+
+def _peak_name_sim(query_tokens: list[str], name_tokens: list[str]) -> float:
+    """Strongest single-token similarity against `>= 3`-char name tokens (catches e.g. `positive` <-> `pos`)."""
+    cand = [dt for dt in dict.fromkeys(name_tokens) if len(dt) >= 3]
+    if not query_tokens or not cand:
+        return 0.0
+    d_grams = [(dt, _char_trigrams(dt)) for dt in cand]
+    peak = 0.0
+    for qt in query_tokens:
+        if len(qt) < 3:
+            continue
+        qg = _char_trigrams(qt)
+        for dt, dg in d_grams:
+            sc = _token_sim(qt, qg, dt, dg)
+            if sc > peak:
+                peak = sc
+                if peak >= 1.0:
+                    return 1.0
+    return peak
 
 
 @dataclass(frozen=True)
@@ -368,6 +408,7 @@ class NotebookIndex:
         k1, b = 1.2, 0.75
         bm25_scores: dict[str, float] = {}
         maxsim_scores: dict[str, float] = {}
+        peak_name_scores: dict[str, float] = {}
 
         for e in docs:
             c_name, c_note, c_code, dlen = doc_tf_maps[e.call_name]
@@ -385,6 +426,7 @@ class NotebookIndex:
             note_sim = _subtoken_maxsim(q_tokens, e.note_tokens)
             code_sim = _subtoken_maxsim(q_tokens, e.code_tokens)
             maxsim_scores[e.call_name] = max(name_sim, 0.9 * note_sim, 0.8 * code_sim)
+            peak_name_scores[e.call_name] = _peak_name_sim(q_tokens, e.name_tokens)
 
         # 3. Reciprocal Rank Fusion (RRF)
         r_bm25 = {k: i + 1 for i, (k, _) in enumerate(sorted(bm25_scores.items(), key=lambda kv: (-kv[1], kv[0])))}
@@ -395,7 +437,7 @@ class NotebookIndex:
         for e in docs:
             bs = bm25_scores[e.call_name]
             ms = maxsim_scores[e.call_name]
-            if bs <= 0.0 and ms < 0.35:
+            if bs <= 0.0 and ms < 0.35 and peak_name_scores[e.call_name] < 0.85:
                 continue
             fused = (1.0 / (rrf_k + r_bm25[e.call_name]) if bs > 0 else 0.0) + (1.0 / (rrf_k + r_ms[e.call_name]))
             ranked.append(SearchHit(e.call_name, e.rel_path, e.signature, e.lead, round(fused, 5), round(bs, 4), round(ms, 4)))

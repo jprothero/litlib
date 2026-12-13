@@ -126,9 +126,12 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
     except Exception:
         pass
 
-    # Install Enter-modifier tracker in SolveIt's browser tab so even the very first `$` call is tracked
+    # Install Enter-modifier tracker (and standalone signature pill if opened directly inside `notebooks/`)
     if rt.dh.available:
         rt._pending_post_run.append(rt.dh.install_key_tracker)
+        sig_label = rt.standalone_signature_label()
+        if sig_label:
+            rt._pending_post_run.append(lambda s=sig_label: rt.dh.show_standalone_signature_pill(s))
 
     return rt
 
