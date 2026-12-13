@@ -1028,7 +1028,7 @@ class LitlibRuntime:
                             f"{label}positional argument #{idx + 1} ({val!r}) has no parameter name — "
                             "arguments must be named (pass a variable or keyword argument like `name=value`) "
                             "when creating or adding parameters."
-                        )
+                        ) from None
                     nm = cand
                     suffix = 1
                     while nm in used:
@@ -1365,7 +1365,7 @@ class LitlibRuntime:
                     display(card, metadata={"litlib_frame": self._frame_stack[-1].frame_id})
                 except Exception:
                     pass
-                raise _LitlibPause()
+                raise _LitlibPause() from None
             return card
 
     # ------------------------------------------------------------------
