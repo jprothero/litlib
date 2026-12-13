@@ -74,6 +74,7 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
     rt = LitlibRuntime(ip=ip)
     rt.register_post_run_hook()
     rt.register_pause_handler()
+    rt.register_completer()
 
     if hasattr(ip, "register_magic_function") and ip.find_line_magic("return") is None:
         import ast
@@ -149,6 +150,11 @@ def unload_ipython_extension(ip: Any) -> None:
         ip.magics_manager.magics["line"].pop("return", None)
     if rt is not None and getattr(rt, "_revert_magic", None) is not None and ip.find_line_magic("revert") is rt._revert_magic:
         ip.magics_manager.magics["line"].pop("revert", None)
+    if rt is not None and hasattr(rt, "unregister_completer"):
+        try:
+            rt.unregister_completer()
+        except Exception:
+            pass
     if rt is not None and hasattr(rt, "_on_post_run_cell"):
         events = getattr(ip, "events", None)
         if events is not None and hasattr(events, "unregister"):

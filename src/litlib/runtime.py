@@ -41,6 +41,7 @@ from litlib.transform import (
 )
 
 _IPYTHON_HISTORY_RE = re.compile(r"^(_i?\d*|__|___|In|Out)$")
+_COMPLETER_DOLLAR_RE = re.compile(r"\$!?([A-Za-z_][A-Za-z0-9_.]*)?$")
 
 
 def _is_ipython_internal_key(key: str) -> bool:
@@ -674,6 +675,7 @@ class LitlibRuntime:
         self._pending_post_run: list[Any] = []
         self._post_run_registered: bool = False
         self._pause_exc_registered: bool = False
+        self._completer_matcher: Any = None
         self._post_task: Any = None
         self._standalone_sig_label: str | None = None
         # One-shot return memo for auto-replayed caller cells (`(caller_msgid, call_name) -> return_value`)
@@ -690,6 +692,86 @@ class LitlibRuntime:
         if callable(set_exc):
             set_exc((_LitlibPause,), lambda shell, etype, evalue, tb, tb_offset=None: None)
             self._pause_exc_registered = True
+
+    def complete_dollar(self, text_until_cursor: str) -> tuple[str, list[tuple[str, str]]] | None:
+        """Return `(matched_fragment, [(text, kind), ...])` for `$` / `$!` / `$ns.` Tab completion, or `None`."""
+        m = _COMPLETER_DOLLAR_RE.search(text_until_cursor)
+        if not m:
+            return None
+        typed = m.group(1) or ""
+        try:
+            self.index.refresh()
+        except Exception:
+            pass
+        if "." in typed:
+            prefix_ns, _, frag = typed.rpartition(".")
+            dot_prefix = prefix_ns + "."
+            seen: dict[str, str] = {}
+            for cname in self.index.entries:
+                if not cname.startswith(dot_prefix):
+                    continue
+                rest = cname[len(dot_prefix) :]
+                if "." in rest:
+                    seg = rest.split(".", 1)[0] + "."
+                    seen.setdefault(seg, "module")
+                else:
+                    seen[rest] = "function"
+        else:
+            frag = typed
+            seen = {}
+            for cname in self.index.entries:
+                if "." in cname:
+                    seg = cname.split(".", 1)[0] + "."
+                    seen.setdefault(seg, "module")
+                else:
+                    seen[cname] = "function"
+
+        matches = sorted(
+            ((seg, kind) for seg, kind in seen.items() if seg.startswith(frag)),
+            key=lambda kv: (0 if kv[1] == "function" else 1, kv[0]),
+        )
+        return frag, matches
+
+    def register_completer(self) -> None:
+        """Register an IPython custom Tab-completion matcher for `$` / `$!` / `$ns.` sub-notebook names."""
+        completer = getattr(self.ip, "Completer", None)
+        if completer is None or not hasattr(completer, "custom_matchers"):
+            return
+        try:
+            from IPython.core.completer import SimpleCompletion, completion_matcher
+        except Exception:
+            return
+
+        # Remove any stale litlib matcher left over from an earlier reload
+        completer.custom_matchers[:] = [
+            fn for fn in completer.custom_matchers if getattr(fn, "__name__", "") != "_litlib_dollar_matcher"
+        ]
+
+        @completion_matcher(api_version=2)
+        def _litlib_dollar_matcher(context: Any) -> dict[str, Any]:
+            before = getattr(context, "text_until_cursor", "") or ""
+            res = self.complete_dollar(before)
+            if res is None:
+                return {"completions": [], "suppress": False}
+            frag, items = res
+            return {
+                "completions": [SimpleCompletion(text=seg, type=kind) for seg, kind in items],
+                "matched_fragment": frag,
+                "suppress": True,
+                "ordered": True,
+            }
+
+        completer.custom_matchers.append(_litlib_dollar_matcher)
+        self._completer_matcher = _litlib_dollar_matcher
+
+    def unregister_completer(self) -> None:
+        completer = getattr(self.ip, "Completer", None)
+        if completer is None or not hasattr(completer, "custom_matchers"):
+            return
+        completer.custom_matchers[:] = [
+            fn for fn in completer.custom_matchers if getattr(fn, "__name__", "") != "_litlib_dollar_matcher"
+        ]
+        self._completer_matcher = None
 
     def snapshot_baseline_ns(self) -> None:
         """Record all pre-existing SolveIt + IPython namespace keys so inline frames preserve them."""

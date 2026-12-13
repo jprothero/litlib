@@ -1492,6 +1492,65 @@ def test_named_arguments_matrix_create_call_and_edit(tmp_path: Path) -> None:
     unload_ipython_extension(ip)
 
 
+def test_dollar_tab_completion_and_ipython_completer(tmp_path: Path) -> None:
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return 1"}]),
+        tmp_path / "notebooks" / "top_fn.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return 2"}]),
+        tmp_path / "notebooks" / "qa" / "clean_pos.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return 3"}]),
+        tmp_path / "notebooks" / "qa" / "scale.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return 4"}]),
+        tmp_path / "notebooks" / "qa" / "sub" / "deep.ipynb",
+    )
+    # `_`-prefixed private notebooks must NOT pollute completions
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return 5"}]),
+        tmp_path / "notebooks" / "_archive" / "old.ipynb",
+    )
+
+    rt = LitlibRuntime(root_dir=tmp_path)
+    assert rt.complete_dollar("plain_var") is None
+    assert rt.complete_dollar('$') == ("", [("top_fn", "function"), ("qa.", "module")])
+    assert rt.complete_dollar("res = $qa.") == ("", [("clean_pos", "function"), ("scale", "function"), ("sub.", "module")])
+    assert rt.complete_dollar("res = $qa.cl") == ("cl", [("clean_pos", "function")])
+    assert rt.complete_dollar("$!qa.s") == ("s", [("scale", "function"), ("sub.", "module")])
+    assert rt.complete_dollar("$qa.sub.") == ("", [("deep", "function")])
+
+    # Also exercise real IPython `IPCompleter.completions(...)` when IPython is installed!
+    try:
+        from IPython.core.completer import provisionalcompleter
+        from IPython.core.interactiveshell import InteractiveShell
+    except ImportError:
+        return
+    shell = InteractiveShell()
+    try:
+        rt_ip = load_ipython_extension(shell)
+        rt_ip.root_dir = tmp_path.resolve()
+        rt_ip.index = NotebookIndex(tmp_path)
+        with provisionalcompleter():
+            c_root = [(c.start, c.end, c.text, c.type) for c in shell.Completer.completions("$", 1)]
+            assert c_root == [(1, 1, "top_fn", "function"), (1, 1, "qa.", "module")]
+            c_qa = [(c.start, c.end, c.text, c.type) for c in shell.Completer.completions("x = $qa.cl", 10)]
+            assert c_qa == [(8, 10, "clean_pos", "function")]
+            c_edit = [(c.start, c.end, c.text, c.type) for c in shell.Completer.completions("$!qa.", 5)]
+            assert [(c.text, c.type) for c in shell.Completer.completions("$!qa.", 5)] == [
+                ("clean_pos", "function"),
+                ("scale", "function"),
+                ("sub.", "module"),
+            ]
+            assert c_edit[0][:2] == (5, 5)
+    finally:
+        unload_ipython_extension(shell)
+
+
+
 
 
 
