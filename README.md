@@ -112,6 +112,6 @@ Open any SolveIt dialog in that directory. `litlib init` merges 2 tagged cells i
 
 ## Contributing & License
 
-Early feedback, bug reports, workflow ideas, and PRs are very welcome — open an [issue](https://github.com/jprothero/litlib/issues) or PR on GitHub.
+Early feedback, bug reports, workflow ideas, example notebooks, and PRs are very welcome — open an [issue](https://github.com/jprothero/litlib/issues) or PR on GitHub.
 
 Licensed under the [Apache License 2.0](./LICENSE).
