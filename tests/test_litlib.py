@@ -485,10 +485,9 @@ def test_inline_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     assert ip.user_ns["cleaned"] == [1, 3]
     assert "out" not in ip.user_ns  # child temp var did NOT leak to parent!
 
-    # `on_return="collapse"` folded header & skipped all builder cells (including closing bookend!)
-    assert dh.msgs[-3]["id"] == ret_m["id"]
-    assert dh.msgs[-2]["id"] == footer_m["id"]
-    assert dh.msgs[-1]["content"].startswith("#### ↳ Call")
+    # `on_return="collapse"` folded header & skipped all builder cells (reusing closing bookend as boundary!)
+    assert dh.msgs[-2]["id"] == ret_m["id"]
+    assert dh.msgs[-1]["id"] == footer_m["id"]
     assert dh.msgs[2]["id"] == m_call and not dh.msgs[2]["skipped"]
     assert dh.read_msg(id=header_m["id"])["heading_collapsed"] == 1  # type: ignore[index]
     assert dh.read_msg(id=header_m["id"])["skipped"] == 1  # type: ignore[index]

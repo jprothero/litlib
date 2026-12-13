@@ -1614,19 +1614,18 @@ class LitlibRuntime:
                 await self.dh.del_msgs(all_frame_ids)
             else:
                 header_id = all_frame_ids[0]
-                boundary_id = await self.dh.add_msg(
-                    f"#### ↳ Call `${frame.call_name}`", msg_type="note", msgid=all_frame_ids[-1], position="after",
-                    skipped=1,
-                    meta={"litlib_role": "boundary", "litlib_frame": frame.frame_id},
-                )
+                boundary_id = frame.footer_msgid or all_frame_ids[-1]
+                # Collapse child cells FIRST so updating them cannot re-expand the collapsed heading!
+                for mid in all_frame_ids[1:]:
+                    if mid == boundary_id:
+                        continue
+                    await self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
                 await self.dh.update_msg(
                     header_id,
                     content=f"#### ✓ `${frame.call_name}` (saved → `{frame.nb_path.name}`)",
                     skipped=1,
                     heading_collapsed=1,
                 )
-                for mid in all_frame_ids[1:]:
-                    await self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
 
             async def _focus_after_caller() -> None:
                 if not frame.caller_msgid:
