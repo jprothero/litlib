@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import datetime as _dt
 import fnmatch
 import hashlib
@@ -9,6 +10,7 @@ import importlib.util
 import os
 import re
 import shutil
+import sys
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,7 +42,7 @@ _EXPORT_DIRECTIVE = re.compile(r"^[ \t]*#\|?[ \t]*export(?:s|i)?\b")
 _FUTURE_OR_STAR_IMPORT = re.compile(r"^[ \t]*from[ \t]+(?:__future__[ \t]+import\b|\S+[ \t]+import[ \t]+\*)")
 _CALL_REF_RE = re.compile(r"\$!?([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\(")
 ARCHIVE_DIRNAME = "_archive"
-COMPILER_VERSION = 2
+COMPILER_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -390,6 +392,125 @@ def extract_notebook_signature(nb: NotebookNode) -> tuple[ParsedInputs | None, s
     return parsed_in, ret_type
 
 
+def _assigned_names_in_stmt(stmt: ast.AST) -> set[str]:
+    """Return top-level target variable names bound by an assignment-like statement."""
+    names: set[str] = set()
+    targets: list[ast.AST] = []
+    if isinstance(stmt, ast.Assign):
+        targets.extend(stmt.targets)
+    elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)):
+        targets.append(stmt.target)
+    elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+        targets.append(stmt.target)
+    elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+        for item in stmt.items:
+            if item.optional_vars is not None:
+                targets.append(item.optional_vars)
+    for t in targets:
+        for sub in ast.walk(t):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                names.add(sub.id)
+    return names
+
+
+def _referenced_free_vars(node: ast.AST) -> set[str]:
+    """Return `ast.Name` identifiers loaded inside a `def`/`class` that aren't bound locally within it."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        local_bound: set[str] = set()
+        for arg in (
+            *node.args.posonlyargs,
+            *node.args.args,
+            *node.args.kwonlyargs,
+            *([node.args.vararg] if node.args.vararg else []),
+            *([node.args.kwarg] if node.args.kwarg else []),
+        ):
+            local_bound.add(arg.arg)
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                local_bound.add(sub.id)
+            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub is not node:
+                local_bound.add(sub.name)
+            elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+                for alias in sub.names:
+                    local_bound.add(alias.asname or alias.name.split(".", 1)[0])
+        loaded = {
+            sub.id for sub in ast.walk(node) if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load)
+        }
+        return loaded - local_bound
+
+    if isinstance(node, ast.ClassDef):
+        free: set[str] = set()
+        for expr in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)):
+            free.update(sub.id for sub in ast.walk(expr) if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load))
+        class_bound: set[str] = {node.name}
+        for stmt in node.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                class_bound.add(stmt.name)
+                free.update(_referenced_free_vars(stmt))
+            else:
+                class_bound.update(_assigned_names_in_stmt(stmt))
+                free.update(
+                    sub.id for sub in ast.walk(stmt) if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load)
+                )
+        return free - class_bound
+
+    return set()
+
+
+def _extract_stmt_source(block_src: str, stmt: ast.stmt) -> str:
+    """Slice the exact source lines for a top-level statement (including decorators)."""
+    lines = block_src.splitlines()
+    start = getattr(stmt, "lineno", 1)
+    decs = getattr(stmt, "decorator_list", None) or []
+    if decs:
+        start = min(start, *(getattr(d, "lineno", start) for d in decs))
+    end = getattr(stmt, "end_lineno", start) or start
+    return "\n".join(lines[start - 1 : end]).strip()
+
+
+def _split_hoistable_block(
+    block_rw: str,
+    forbidden_names: set[str],
+) -> tuple[list[str], list[str], list[str], set[str]]:
+    """Split a rewritten code block into `(future_imports, hoisted_defs_and_imports, body_stmts, newly_bound_locals)`.
+
+    Hoists top-level `import` / `from ... import ...`, `class`, and `def` statements that do not close over
+    notebook input parameters or local variables so compiled classes preserve identity (`isinstance`, type hints)
+    and imports/helpers execute once per module load instead of every call.
+    """
+    try:
+        tree = ast.parse(block_rw)
+    except SyntaxError:
+        return [], [], [block_rw], set()
+
+    futures: list[str] = []
+    hoisted: list[str] = []
+    body: list[str] = []
+    local_bound: set[str] = set()
+
+    for stmt in tree.body:
+        src = _extract_stmt_source(block_rw, stmt)
+        if not src:
+            continue
+        if isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__":
+            futures.append(src)
+            continue
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            hoisted.append(src)
+            continue
+        if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not (_referenced_free_vars(stmt) & (forbidden_names | local_bound)):
+                hoisted.append(src)
+                continue
+            local_bound.add(stmt.name)
+            body.append(src)
+            continue
+        local_bound.update(_assigned_names_in_stmt(stmt))
+        body.append(src)
+
+    return futures, hoisted, body, local_bound
+
+
 def compile_notebook(
     nb_path: Path,
     root_dir: Path,
@@ -444,8 +565,10 @@ def compile_notebook(
             if parse_return_line(ln) is not None:
                 return_idx = idx
 
-    hoisted_imports: list[str] = []
+    future_imports: list[str] = []
+    hoisted_blocks: list[str] = []
     body_blocks: list[str] = []
+    forbidden_names: set[str] = {p.name for p in (parsed_in.params if parsed_in else ())}
 
     for idx, c in code_cells:
         is_in = idx == inputs_idx
@@ -468,7 +591,11 @@ def compile_notebook(
                 continue
             # Hoist `from __future__ import ...` or `from mod import *` to module top-level
             if _FUTURE_OR_STAR_IMPORT.match(ln):
-                hoisted_imports.append(ln.strip())
+                s_ln = ln.strip()
+                if s_ln.startswith("from __future__"):
+                    future_imports.append(s_ln)
+                else:
+                    hoisted_blocks.append(s_ln)
                 continue
             # Rewrite `%return expr` into native Python `return (expr)`
             ret = parse_return_line(ln)
@@ -483,7 +610,13 @@ def compile_notebook(
         if not block_raw:
             continue
         block_rw = transform_source(block_raw, strip_edit=True)
-        body_blocks.append(f"# --- cell {idx} ---\n{block_rw}")
+        futs, hoists, b_stmts, newly_bound = _split_hoistable_block(block_rw, forbidden_names)
+        future_imports.extend(futs)
+        if hoists:
+            hoisted_blocks.append(f"# --- cell {idx} (hoisted) ---\n" + "\n\n".join(hoists))
+        if b_stmts:
+            body_blocks.append(f"# --- cell {idx} ---\n" + "\n".join(b_stmts))
+        forbidden_names.update(newly_bound)
 
     params_list = [p.format_param() for p in (parsed_in.params if parsed_in else ())]
     params_sig = ", ".join(params_list)
@@ -492,15 +625,21 @@ def compile_notebook(
     else:
         full_sig = "*, __litlib__=None"
 
-    body_code = "\n\n".join(body_blocks) if body_blocks else "return None"
+    entry_prefix = 'if __litlib__ is not None:\n    globals()["__litlib__"] = __litlib__'
+    body_code = f"{entry_prefix}\n\n" + ("\n\n".join(body_blocks) if body_blocks else "return None")
     indented_body = textwrap.indent(body_code, "    ")
 
     header_lines = [
         f"# Auto-compiled by litlib from {call_name}.ipynb",
         hash_marker,
     ]
-    if hoisted_imports:
-        header_lines.extend(hoisted_imports)
+    if future_imports:
+        header_lines.extend(dict.fromkeys(future_imports))
+    header_lines.append("")
+    header_lines.append("__litlib__ = None")
+    if hoisted_blocks:
+        header_lines.append("")
+        header_lines.append("\n\n".join(hoisted_blocks))
     header_lines.append("")
     header_lines.append(f"def _litlib_entry({full_sig}):")
     header_lines.append(indented_body)
@@ -523,14 +662,33 @@ def compile_notebook(
     )
 
 
-def load_compiled_entry(compiled: CompiledNotebook) -> Any:
-    """Import `_litlib_entry` cleanly from a compiled `.py` file (real file/line tracebacks!)."""
-    mod_name = f"_litlib_compiled_{compiled.call_name.replace('.', '_')}_{compiled.source_hash}"
-    spec = importlib.util.spec_from_file_location(mod_name, str(compiled.py_path))
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Could not load compiled module at {compiled.py_path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+def load_compiled_entry(compiled: CompiledNotebook, *, runtime: Any = None) -> Any:
+    """Import `_litlib_entry` cleanly from a compiled `.py` file (cached in `sys.modules` by content hash).
+
+    Caching by `(call_name, source_hash)` preserves class/function object identity across calls (so
+    `$pkg.MyClass() is $pkg.MyClass()` and `isinstance` work cleanly) while invalidating on any edit.
+    """
+    mod_prefix = f"_litlib_compiled_{compiled.call_name.replace('.', '_')}_"
+    mod_name = f"{mod_prefix}{compiled.source_hash}"
+    mod = sys.modules.get(mod_name)
+    if mod is None:
+        # Evict any older compiled versions of this same notebook before loading the new hash
+        for old_name in [k for k in sys.modules if k.startswith(mod_prefix)]:
+            sys.modules.pop(old_name, None)
+        spec = importlib.util.spec_from_file_location(mod_name, str(compiled.py_path))
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Could not load compiled module at {compiled.py_path}")
+        mod = importlib.util.module_from_spec(spec)
+        if runtime is not None:
+            mod.__litlib__ = runtime  # type: ignore[attr-defined]
+        sys.modules[mod_name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except Exception:
+            sys.modules.pop(mod_name, None)
+            raise
+    if runtime is not None:
+        mod.__litlib__ = runtime  # type: ignore[attr-defined]
     return mod._litlib_entry
 
 

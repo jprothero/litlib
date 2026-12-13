@@ -1847,6 +1847,78 @@ def test_inline_call_site_type_annotations(tmp_path: Path) -> None:
     unload_ipython_extension(ip)
 
 
+def test_compiled_module_level_hoisting_preserves_class_identity_and_dollar_methods(tmp_path: Path) -> None:
+    """Hoisted `import`/`class`/`def` preserve class identity (`is`/`isinstance`), allow `$` in methods, and keep closures safe."""
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+
+    # 1. Create `$toy.scale(xs, factor=2.0)` helper
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "code", "content": "%return [x * factor for x in xs]"},
+            ],
+            inputs_spec="xs: list[float], factor: float = 2.0",
+        ),
+        tmp_path / "notebooks" / "toy" / "scale.ipynb",
+    )
+
+    # 2. Create pure-`$` class notebook `RunningStats = $toy.RunningStats()` with method calling `$toy.scale(...)`!
+    write_notebook(
+        messages_to_notebook(
+            [
+                {
+                    "msg_type": "code",
+                    "content": (
+                        "from dataclasses import dataclass, field\n\n"
+                        "@dataclass\n"
+                        "class RunningStats:\n"
+                        "    values: list[float] = field(default_factory=list)\n\n"
+                        "    def add(self, x: float) -> None:\n"
+                        "        self.values.append(x)\n\n"
+                        "    def scaled(self, factor: float = 2.0) -> list[float]:\n"
+                        "        return $toy.scale(self.values, factor=factor)"
+                    ),
+                    "exported": 1,
+                },
+                {"msg_type": "code", "content": "assert RunningStats([1.0]).values == [1.0]"},
+                {"msg_type": "code", "content": "%return RunningStats"},
+            ],
+            inputs_spec="",
+        ),
+        tmp_path / "notebooks" / "toy" / "RunningStats.ipynb",
+    )
+
+    cls1 = ip.run_cell("$toy.RunningStats()")
+    cls2 = ip.run_cell("$toy.RunningStats()")
+    assert cls1 is cls2  # exact same class object across calls!
+    rs1 = cls1([1.0, 2.0])
+    rs2 = cls2([3.0])
+    assert isinstance(rs1, cls2) and type(rs1) is type(rs2)
+    rs1.add(4.0)
+    assert rs1.scaled(factor=3.0) == [3.0, 6.0, 12.0]
+
+    # 3. Closure safety: helper `def` referencing an input parameter stays inside `_litlib_entry` (not hoisted!)
+    write_notebook(
+        messages_to_notebook(
+            [
+                {
+                    "msg_type": "code",
+                    "content": "from typing import Sequence\ndef add_offset(v: float) -> float:\n    return v + offset",
+                },
+                {"msg_type": "code", "content": "%return [add_offset(v) for v in xs]"},
+            ],
+            inputs_spec="xs: Sequence[float], offset: float = 1.0",
+        ),
+        tmp_path / "notebooks" / "toy" / "shift.ipynb",
+    )
+    assert ip.run_cell("$toy.shift([10.0, 20.0], offset=5.0)") == [15.0, 25.0]
+    compiled_shift = (tmp_path / ".litlib_cache" / "compiled" / "toy" / "shift.py").read_text(encoding="utf-8")
+    assert "from typing import Sequence" in compiled_shift.split("def _litlib_entry")[0]  # import hoisted!
+    assert "def add_offset" in compiled_shift.split("def _litlib_entry")[1]  # closure NOT hoisted!
+
+    unload_ipython_extension(ip)
+
+
 
 
 

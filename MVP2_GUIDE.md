@@ -65,15 +65,15 @@ Start here! You already have half the machinery in `resolver.py` (`iter_notebook
 
 **What to design & build:**
 1. **Clean + normalize first:** Run `clean_notebook` (or read cleanly) on all non-`_` notebooks under `notebooks/<namespace>/`.
-2. **Standalone zero-`litlib` codegen:**
-   - **Single-function `$` notebooks** (has `%return`): export as a clean Python function `def <name>(<inputs>) -> <ret>:` (not `_litlib_entry`), rewriting internal `$ns.helper(...)` calls into real Python imports (`from <pkg>.<submod> import helper`) instead of `__litlib__.call(...)`!
-   - **Hybrid multi-export module notebooks** (no `%return`, uses `#| export` cells with top-level `class` / `def`): export exported cells verbatim into `<module>.py` (great for stateful classes like `LitlibRuntime` / `DialogHelperBridge`), still rewriting any internal `$` calls cleanly.
-   - **Folder → package layout:** Decide cleanly whether `notebooks/pkg/foo.ipynb` → `src/pkg/foo.py` (with `pkg/__init__.py` re-exporting public functions) or rolling up a subfolder `notebooks/pkg/transform/*.ipynb` into `src/pkg/transform.py`.
+2. **Standalone zero-`litlib` codegen (100% pure `$` — no separate "hybrid" notebook type!):**
+   - **Function `$` notebooks** (has inputs and `%return <expr>`): export as a clean Python function `def <name>(<inputs>) -> <ret>:` (not `_litlib_entry`), keeping hoisted `import`/helper defs at module top-level and rewriting internal `$ns.helper(...)` calls into real Python imports (`from <pkg>.<submod> import helper`) instead of `__litlib__.call(...)`!
+   - **Class / symbol `$` notebooks** (0-arg, defines `class RunningStats:` / `LitlibConfig` and ends with `%return RunningStats`): `compile_notebook` already hoists top-level `import`/`class`/`def` to module scope and caches compiled modules by hash so `RunningStats = $toy.RunningStats()` preserves exact class identity (`isinstance` and type hints work live!). At export time, `litlib export` detects a 0-arg `%return <HoistedSymbol>` notebook and exports `class RunningStats:` directly at module level (no wrapper function!), rewriting callers' `$toy.RunningStats()` straight to `RunningStats` + `from .RunningStats import RunningStats`.
+   - **Folder → package layout:** Decide cleanly whether `notebooks/pkg/foo.ipynb` → `src/pkg/foo.py` (with `pkg/__init__.py` re-exporting public functions/classes) or rolling up a subfolder `notebooks/pkg/transform/*.ipynb` into `src/pkg/transform.py`.
 3. **Safe target-repo overwrite:**
    - Stamp exported `.py` files with a header (`# Auto-exported by litlib from notebooks/... — do not edit by hand`).
    - Only overwrite/prune files carrying that header (never clobber hand-written `README.md`, `LICENSE`, `.github/`, or custom `pyproject.toml`).
    - If `--out` is a fresh directory (or missing `pyproject.toml`), scaffold a minimal `pyproject.toml` + `src/<pkg>/__init__.py`.
-4. **First smoke test:** Create a tiny 3-notebook `notebooks/toy/` library (one helper calling another `$toy.helper(...)` + types + `#| export` vs scratch cells), run `litlib export toy --out /tmp/toy_pkg`, and `pip install /tmp/toy_pkg && python -c "import toy; ..."` with **no `litlib` import at runtime**.
+4. **First smoke test:** Create a tiny 3-notebook `notebooks/toy/` library via normal `$` calls (`$toy.scale`, `$toy.normalize`, and `RunningStats = $toy.RunningStats()` calling `$toy.scale` inside a method!), run `litlib export toy --out /tmp/toy_pkg`, and `pip install /tmp/toy_pkg && python -c "import toy; ..."` with **no `litlib` import at runtime**.
 
 ### Milestone 2 — Self-Host `litlib` Bottom-Up
 Rewrite `litlib` as notebooks under `notebooks/litlib/` in strict **leaf-to-root dependency order** so every module can be tested against `tests/test_litlib.py` immediately:

@@ -1457,7 +1457,7 @@ class LitlibRuntime:
         #    then execute body (unfolding inline only if an error happens INSIDE the notebook body).
         try:
             compiled = compile_notebook(nb_path, self.root_dir, notebooks_dir=self.config.notebooks_dir)
-            entry_fn = load_compiled_entry(compiled)
+            entry_fn = load_compiled_entry(compiled, runtime=self)
         except Exception as exc:
             raise _LitlibPendingUnfold(
                 call_name,
