@@ -217,11 +217,14 @@ def messages_to_notebook(messages: list[dict[str, Any]], *, inputs_spec: str | N
     and `metadata.litlib`.
     """
     cells: list[NotebookNode] = []
-    for idx, m in enumerate(messages):
+    for m in messages:
         msg_type = str(m.get("msg_type") or "code")
         content = str(m.get("content") or "")
         output = str(m.get("output") or "")
-        cid = f"c{idx:03d}"
+        # Prune unused empty blank cells (e.g. skipped blank body cell on one-liner `%return x * 2`)
+        if not content.strip() and (msg_type == "code" or not output.strip()):
+            continue
+        cid = f"c{len(cells):03d}"
         if msg_type == "code":
             cell = new_code_cell(content, id=cid)
             cell.execution_count = None
@@ -263,8 +266,10 @@ def clean_notebook(nb: NotebookNode) -> NotebookNode:
 
         flags = {k: (si.get(k) or meta.get(k) or 0) for k in _SOLVEIT_BOOL_FLAGS}
         output = str(si.get("output") or "")
-        cid = f"c{idx:03d}"
         src = str(cell.get("source") or "")
+        if not src.strip() and (cell.cell_type == "code" or not output.strip()):
+            continue
+        cid = f"c{len(cleaned_cells):03d}"
         if cell.cell_type == "code":
             new_cell = new_code_cell(src, id=cid)
             new_cell.execution_count = None

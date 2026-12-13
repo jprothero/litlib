@@ -959,6 +959,7 @@ def test_git_clean_return_and_cli_clean(tmp_path: Path, capsys: pytest.CaptureFi
     msgs = [
         {"msg_type": "note", "content": "Overview note", "output": ""},
         {"msg_type": "prompt", "content": "Explain zscore", "output": "Subtract mean, divide by std."},
+        {"msg_type": "code", "content": "   \n", "output": ""},  # unused blank body cell -> pruned!
         {"msg_type": "code", "content": "out = [x * 2 for x in xs]", "output": "noisy stdout 0x7f1234", "exported": 1},
         {"msg_type": "code", "content": "%return out", "output": "[2, 4]"},
     ]
@@ -1152,11 +1153,11 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     assert "$!scale(...)" in str(ei_arg.value)
     assert len(rt._frame_stack) == 0  # did NOT unfold!
 
-    # Explicit `$!scale(xs, x=1)` DOES unfold and adds `x=1` to the inputs!
+    # Explicit `$!scale(xs, x=1)` DOES unfold and adds `x=1` to the inputs (only 1 saved cell since empty blank body was pruned!)
     m_add_kw = dh.add_msg("$!scale(xs, x=1)", msg_type="code")
     dh.current_id = m_add_kw
     ip.run_cell("$!scale(xs, x=1)")
-    assert "$scale(xs, x=1)" in dh.msgs[-4]["content"]
+    assert "$scale(xs, x=1)" in dh.msgs[-3]["content"]
     ip.run_cell("%revert")
 
     # `$!fn(xs, factor=2)` upgrades `(xs, factor)` -> `(xs, factor=2)` when `factor` had no default,
