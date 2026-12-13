@@ -247,28 +247,28 @@ def messages_to_notebook(messages: list[dict[str, Any]], *, inputs_spec: str | N
     return new_notebook(cells=cells, metadata={"litlib": nb_meta})
 
 
-def clean_notebook(nb: NotebookNode) -> NotebookNode:
-    """Normalize an `.ipynb` in `nbdev_clean` style while preserving `litlib` and SolveIt metadata.
+_VOLATILE_CELL_META_KEYS = frozenset({"execution", "collapsed", "scrolled", "ExecuteTime", "jupyter", "transient"})
+_VOLATILE_NB_META_KEYS = frozenset({"kernelspec", "language_info", "widgets", "orig_nbformat"})
 
+
+def clean_notebook(nb: NotebookNode) -> NotebookNode:
+    """Normalize an `.ipynb` in `nbdev_clean` style while preserving ALL `litlib` and SolveIt metadata.
+
+    Uses a blocklist (never strips unknown SolveIt/custom metadata keys like `exported`, `solveit_ai`, etc.):
     - Assigns deterministic cell IDs (`c000`, `c001`, ...) so unchanged cells never churn in git diffs.
-    - Strips code-cell `outputs`, `execution_count`, and volatile Jupyter metadata (`kernelspec`, etc.).
-    - Preserves `metadata.litlib` (inputs), `exported` / SolveIt flags, and AI `prompt` replies.
+    - Strips code-cell `outputs`, `execution_count`, and volatile Jupyter runtime metadata (`execution`, `kernelspec`, ...).
+    - Preserves `metadata.litlib`, SolveIt native cell/notebook metadata (`exported`, `skipped`, AI prompts, etc.).
     """
     cleaned_cells: list[NotebookNode] = []
-    for idx, cell in enumerate(nb.cells):
-        meta = cell.get("metadata") or {}
-        si = meta.get("solveit") or {}
-        raw_msg_type = si.get("msg_type") or meta.get("msg_type")
-        if raw_msg_type:
-            msg_type = str(raw_msg_type)
-        else:
-            msg_type = "code" if cell.cell_type == "code" else "note"
-
-        flags = {k: (si.get(k) or meta.get(k) or 0) for k in _SOLVEIT_BOOL_FLAGS}
+    for cell in nb.cells:
+        meta = dict(cell.get("metadata") or {})
+        si_raw = meta.get("solveit")
+        si = dict(si_raw) if isinstance(si_raw, dict) else {}
         output = str(si.get("output") or "")
         src = str(cell.get("source") or "")
         if not src.strip() and (cell.cell_type == "code" or not output.strip()):
             continue
+
         cid = f"c{len(cleaned_cells):03d}"
         if cell.cell_type == "code":
             new_cell = new_code_cell(src, id=cid)
@@ -279,20 +279,30 @@ def clean_notebook(nb: NotebookNode) -> NotebookNode:
         else:
             new_cell = new_markdown_cell(src, id=cid)
 
-        si_meta = _build_sparse_solveit_meta(
-            msg_type=msg_type,
-            cell_type=new_cell.cell_type,
-            flags=flags,
-            output=output,
-        )
-        if si_meta:
-            new_cell.metadata["solveit"] = si_meta
+        # Preserve all non-volatile cell metadata (including SolveIt's native `exported`, `skipped`, etc.)
+        new_meta: dict[str, Any] = {k: v for k, v in meta.items() if k not in _VOLATILE_CELL_META_KEYS}
+        if isinstance(si_raw, dict):
+            raw_msg_type = si.get("msg_type") or new_meta.get("msg_type")
+            msg_type = str(raw_msg_type) if raw_msg_type else ("code" if cell.cell_type == "code" else "note")
+            flags = {k: si.get(k, 0) for k in _SOLVEIT_BOOL_FLAGS}
+            si_meta = _build_sparse_solveit_meta(
+                msg_type=msg_type,
+                cell_type=new_cell.cell_type,
+                flags=flags,
+                output=output,
+            )
+            # Preserve any extra custom keys inside `solveit` dict too
+            for k, v in si.items():
+                if k not in _SOLVEIT_BOOL_FLAGS and k not in ("msg_type", "output"):
+                    si_meta[k] = v
+            if si_meta:
+                new_meta["solveit"] = si_meta
+            else:
+                new_meta.pop("solveit", None)
+        new_cell.metadata = nbformat.from_dict(new_meta)
         cleaned_cells.append(new_cell)
 
-    nb_meta: dict[str, Any] = {}
-    raw_litlib = (nb.get("metadata") or {}).get("litlib")
-    if isinstance(raw_litlib, dict):
-        nb_meta["litlib"] = dict(raw_litlib)
+    nb_meta = {k: v for k, v in (nb.get("metadata") or {}).items() if k not in _VOLATILE_NB_META_KEYS}
     return new_notebook(cells=cleaned_cells, metadata=nb_meta)
 
 

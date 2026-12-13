@@ -1024,11 +1024,14 @@ def test_git_clean_return_and_cli_clean(tmp_path: Path, capsys: pytest.CaptureFi
     c_code.execution_count = 42
     c_code.outputs = [nbformat.v4.new_output("stream", name="stdout", text="temp print\n")]
     c_code.metadata["solveit"] = {"msg_type": "code", "exported": 1, "skipped": 0, "output": "temp print\n"}
+    c_code.metadata["exported"] = 1  # SolveIt native top-level metadata must be preserved too!
+    c_code.metadata["solveit_ai"] = {"custom": True}
     c_code.metadata["execution"] = {"iopub.status.busy": "2026-01-01T00:00:00Z"}
     dirty_nb = new_notebook(
         cells=[c_prompt, c_code],
         metadata={
             "litlib": {"version": 1, "inputs": "x"},
+            "solveit": {"dialog_mode": "learning"},
             "kernelspec": {"name": "python3", "display_name": "Python 3"},
         },
     )
@@ -1044,10 +1047,10 @@ def test_git_clean_return_and_cli_clean(tmp_path: Path, capsys: pytest.CaptureFi
 
     cleaned = read_notebook(dirty_p)
     assert [c.id for c in cleaned.cells] == ["c000", "c001"]
-    assert cleaned.metadata == {"litlib": {"version": 1, "inputs": "x"}}
+    assert cleaned.metadata == {"litlib": {"version": 1, "inputs": "x"}, "solveit": {"dialog_mode": "learning"}}
     assert cleaned.cells[0].metadata["solveit"] == {"msg_type": "prompt", "output": "AI answer here"}
     assert cleaned.cells[1].outputs == [] and cleaned.cells[1].execution_count is None
-    assert cleaned.cells[1].metadata == {"solveit": {"exported": 1}}
+    assert cleaned.cells[1].metadata == {"solveit": {"exported": 1}, "exported": 1, "solveit_ai": {"custom": True}}
 
 
 def test_private_underscore_and_archive_restore(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
