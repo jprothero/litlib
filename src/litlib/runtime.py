@@ -2329,8 +2329,9 @@ class LitlibRuntime:
         )
 
         rename_map: dict[str, str] = res.get("rename_map") or {}
+        prefix_map: dict[str, str] = res.get("prefix_map") or {}
         live_updated: list[str] = []
-        if rename_map and self.dh.available:
+        if (rename_map or prefix_map) and self.dh.available:
             msgs = await self.dh.find_msgs()
             for m in msgs:
                 if m.get("msg_type") != "code" or m.get("skipped"):
@@ -2345,6 +2346,7 @@ class LitlibRuntime:
                     self.root_dir,
                     notebooks_dir=self.config.notebooks_dir,
                     current_dialog=cur_dlg_path,
+                    prefix_map=prefix_map,
                 )
                 if new_text != old_text:
                     live_updated.append(mid)

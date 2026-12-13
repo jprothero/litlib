@@ -105,7 +105,8 @@ Generate clean `nbdev`-style static docs directly from `notebooks/<namespace>/`:
 ---
 
 ## Tips for Driving Development Inside SolveIt
-- **Start in `notebooks/litlib/_index.ipynb`:** This `_`-prefixed orchestrator notebook acts as your living project map and executable workbench right inside `notebooks/litlib/`. Bare calls like `$export(...)`, `$config(...)`, or `$transform(...)` resolve directly into `notebooks/litlib/*.ipynb`, while the leading `_` keeps `_index.ipynb` excluded from `$` search and `.py` code export (and doubles as the future `litlib docs` homepage).
+- **Work in `notebooks/litlib/_dev.ipynb`:** This `_`-prefixed dev workbench sits right inside `notebooks/litlib/`, so bare calls like `$export(...)`, `$config(...)`, or `$transform(...)` resolve directly into `notebooks/litlib/*.ipynb`, while the leading `_` keeps `_dev.ipynb` excluded from `$` search and `.py` code export. Reserve `notebooks/litlib/_index.ipynb` as a clean docs landing page for Milestone 4 (`litlib docs`).
+- **Keep context lean via ephemeral `$`-frame prompting:** Do helper-specific AI prompts *inside* an unfolded `$helper(...)` frame (`#### ↳` ... `#### ↰ end`). While open, the AI sees `_dev.ipynb`'s full project context; as soon as you run `%return`, those working prompts and tool outputs fold cleanly out of `_dev.ipynb`, keeping per-turn token cost low without losing project context.
 - **Use an editable install (`pip install -e .`)** so `%autoreload 2` picks up `src/litlib/*.py` edits immediately.
 - **Keep throwaway scratch dialogs `_`-prefixed** (e.g. `notebooks/_scratch/`) so they never pollute `$` search or `litlib export`.
-- **Lean on `&litlib_extract`** as you prototype `export` / `docs` helpers inside SolveIt dialogs — dogfood the exact workflow you're building!
+- **Lean on `&litlib_extract` and `&litlib_mv`** as you prototype `export` / `docs` helpers inside SolveIt dialogs — dogfood the exact workflow you're building!

@@ -20,7 +20,15 @@ import nbformat
 from nbformat import NotebookNode
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
-from litlib.transform import ParsedInputs, parse_inputs_cell, parse_inputs_spec, parse_return_line, transform_source
+from litlib.transform import (
+    _DOTTED_NAME,
+    ParsedInputs,
+    _skip_string,
+    parse_inputs_cell,
+    parse_inputs_spec,
+    parse_return_line,
+    transform_source,
+)
 
 _SKIP_DIRS = frozenset(
     {
@@ -40,9 +48,43 @@ _SKIP_DIRS = frozenset(
 
 _EXPORT_DIRECTIVE = re.compile(r"^[ \t]*#\|?[ \t]*export(?:s|i)?\b")
 _FUTURE_OR_STAR_IMPORT = re.compile(r"^[ \t]*from[ \t]+(?:__future__[ \t]+import\b|\S+[ \t]+import[ \t]+\*)")
-_CALL_REF_RE = re.compile(r"\$!?([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\(")
 ARCHIVE_DIRNAME = "_archive"
 COMPILER_VERSION = 3
+
+
+def _extract_dollar_call_refs(text: str) -> list[str]:
+    """Return raw `$name` / `$!name` call references outside Python strings and `#` comments."""
+    if "$" not in text:
+        return []
+    refs: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            i = _skip_string(text, i)
+            continue
+        if ch == "#":
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch != "$":
+            i += 1
+            continue
+        j = i + 1
+        if j < n and text[j] == "!":
+            j += 1
+        m = _DOTTED_NAME.match(text, j)
+        if m:
+            ws = m.end()
+            while ws < n and text[ws] in (" ", "\t"):
+                ws += 1
+            if ws < n and text[ws] == "(":
+                refs.append(m.group(0))
+                i = ws + 1
+                continue
+        i += 1
+    return refs
 
 
 @dataclass(frozen=True)
@@ -746,8 +788,7 @@ def _find_live_callers(
         for cell in nb.cells:
             if cell.cell_type != "code" or _cell_is_prompt(cell) or _cell_is_skipped(cell):
                 continue
-            for m in _CALL_REF_RE.finditer(str(cell.source or "")):
-                raw_ref = m.group(1)
+            for raw_ref in _extract_dollar_call_refs(str(cell.source or "")):
                 _, resolved_name = resolve_notebook_path(
                     raw_ref,
                     root_dir,
@@ -870,9 +911,6 @@ def restore_notebooks(
     return {"restored": restored, "blocked": blocked, "dry_run": dry_run}
 
 
-_CALL_REWRITE_RE = re.compile(r"(\$!?)([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(\s*\()")
-
-
 def _norm_nb_rel(raw: str, notebooks_dir: str = "notebooks") -> str:
     s = str(raw or "").strip().lstrip("$!").strip("/")
     prefix = f"{notebooks_dir.strip('/')}/"
@@ -896,6 +934,19 @@ def _iter_all_notebooks_for_rewrite(nb_root: Path) -> list[Path]:
     return out
 
 
+def _rewrite_prefix_match(prefix: str, prefix_map: dict[str, str]) -> str | None:
+    """Rewrite a search namespace prefix (`$old."q"` or `$old.sub."q"`) using longest-match `prefix_map`."""
+    best_old: str | None = None
+    for old_p in prefix_map:
+        if prefix == old_p or prefix.startswith(old_p + "."):
+            if best_old is None or len(old_p) > len(best_old):
+                best_old = old_p
+    if best_old is None:
+        return None
+    new_p = prefix_map[best_old]
+    return new_p if prefix == best_old else f"{new_p}{prefix[len(best_old) :]}"
+
+
 def rewrite_call_refs(
     text: str,
     rename_map: dict[str, str],
@@ -903,24 +954,113 @@ def rewrite_call_refs(
     *,
     notebooks_dir: str = "notebooks",
     current_dialog: Path | str | None = None,
+    prefix_map: dict[str, str] | None = None,
 ) -> str:
-    """Rewrite `$` / `$!` calls in `text` according to `rename_map` (`{old_call_name: new_call_name}`)."""
-    if not rename_map or "$" not in text:
+    """Token-safely rewrite `$` / `$!` calls and `$prefix."query"` searches outside strings/comments."""
+    if (not rename_map and not prefix_map) or "$" not in text:
         return text
     root = Path(root_dir).resolve()
+    nb_root = notebooks_root(root, notebooks_dir)
 
-    def _repl(m: re.Match[str]) -> str:
-        prefix, raw_ref, suffix = m.group(1), m.group(2), m.group(3)
-        _, resolved_name = resolve_notebook_path(
-            raw_ref,
-            root,
-            notebooks_dir=notebooks_dir,
-            current_dialog=str(current_dialog) if current_dialog is not None else None,
-        )
-        new_name = rename_map.get(resolved_name)
-        return f"{prefix}{new_name}{suffix}" if new_name else m.group(0)
+    # Precompute current folder dotted prefix (if `current_dialog` is inside `notebooks/`)
+    # so bare calls still match `rename_map` even after the moved file is no longer at its old path.
+    cur_pkg_prefix: str | None = None
+    if current_dialog is not None:
+        cp = Path(current_dialog)
+        if not cp.is_absolute():
+            cp = (root / cp).resolve()
+        else:
+            cp = cp.resolve()
+        try:
+            rel_parent = cp.parent.relative_to(nb_root)
+            if rel_parent.parts:
+                cur_pkg_prefix = ".".join(rel_parent.parts)
+        except ValueError:
+            cur_pkg_prefix = None
 
-    return _CALL_REWRITE_RE.sub(_repl, text)
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            end = _skip_string(text, i)
+            out.append(text[i:end])
+            i = end
+            continue
+        if ch == "#":
+            nl = text.find("\n", i)
+            end = n if nl == -1 else nl
+            out.append(text[i:end])
+            i = end
+            continue
+        if ch != "$":
+            out.append(ch)
+            i += 1
+            continue
+
+        j = i + 1
+        # Bare search `$"..."` — skip string literal intact
+        if j < n and text[j] in ("'", '"'):
+            end_s = _skip_string(text, j)
+            out.append(text[i:end_s])
+            i = end_s
+            continue
+
+        is_edit = False
+        if j < n and text[j] == "!":
+            is_edit = True
+            j += 1
+
+        m = _DOTTED_NAME.match(text, j)
+        if not m:
+            out.append(ch)
+            i += 1
+            continue
+
+        raw_ref = m.group(0)
+        k = m.end()
+
+        # 1. Prefixed search: `$prefix."query"` or `$prefix.'query'`
+        if not is_edit and k + 1 < n and text[k] == "." and text[k + 1] in ("'", '"'):
+            end_s = _skip_string(text, k + 1)
+            new_prefix = _rewrite_prefix_match(raw_ref, prefix_map) if prefix_map else None
+            if new_prefix:
+                out.append(f"${new_prefix}{text[k:end_s]}")
+            else:
+                out.append(text[i:end_s])
+            i = end_s
+            continue
+
+        # 2. Call: `$name(...)` or `$!name(...)`
+        ws = k
+        while ws < n and text[ws] in (" ", "\t"):
+            ws += 1
+        if ws < n and text[ws] == "(":
+            new_name: str | None = None
+            if "." not in raw_ref and cur_pkg_prefix:
+                local_key = f"{cur_pkg_prefix}.{raw_ref}"
+                if local_key in rename_map:
+                    new_name = rename_map[local_key]
+            if new_name is None:
+                _, resolved_name = resolve_notebook_path(
+                    raw_ref,
+                    root,
+                    notebooks_dir=notebooks_dir,
+                    current_dialog=str(current_dialog) if current_dialog is not None else None,
+                )
+                new_name = rename_map.get(resolved_name)
+            if new_name:
+                dollar_prefix = "$!" if is_edit else "$"
+                out.append(f"{dollar_prefix}{new_name}{text[k : ws + 1]}")
+            else:
+                out.append(text[i : ws + 1])
+            i = ws + 1
+            continue
+
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def move_notebooks(
@@ -979,10 +1119,17 @@ def move_notebooks(
         rename_map[old_name] = new_name
         path_map[p_src.resolve()] = p_dst.resolve()
 
+    prefix_map: dict[str, str] = {}
+    if src_dir.is_dir() and rename_map:
+        src_prefix = src_rel.replace("/", ".")
+        dst_prefix = dst_rel.replace("/", ".")
+        if src_prefix != dst_prefix:
+            prefix_map[src_prefix] = dst_prefix
+
     updated_callers: list[str] = []
     caller_updates: list[tuple[Path, NotebookNode]] = []
     skip_set = {Path(p).resolve() for p in (skip_paths or ())}
-    if rename_map:
+    if rename_map or prefix_map:
         for nb_path in _iter_all_notebooks_for_rewrite(nb_root):
             if nb_path.resolve() in skip_set:
                 continue
@@ -1001,6 +1148,7 @@ def move_notebooks(
                     root,
                     notebooks_dir=notebooks_dir,
                     current_dialog=nb_path,
+                    prefix_map=prefix_map,
                 )
                 if new_text != src_text:
                     cell.source = new_text
@@ -1029,4 +1177,5 @@ def move_notebooks(
         "blocked": blocked,
         "dry_run": dry_run,
         "rename_map": rename_map,
+        "prefix_map": prefix_map,
     }

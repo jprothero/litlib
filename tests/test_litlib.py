@@ -1919,6 +1919,153 @@ def test_compiled_module_level_hoisting_preserves_class_identity_and_dollar_meth
     unload_ipython_extension(ip)
 
 
+def test_move_notebooks_token_safe_and_live_dialog(tmp_path: Path) -> None:
+    """`move_notebooks`, `litlib mv`, and `&litlib_mv` rewrite `$` calls + `$prefix."q"` token-safely."""
+    import asyncio
+
+    from litlib.resolver import archive_notebooks, move_notebooks, rewrite_call_refs
+
+    # 1. Token-safe `rewrite_call_refs` skips strings/comments and rewrites nested calls + prefixed searches
+    sample = (
+        'doc = "$_toy.scale(xs) and $_toy.\\"scale\\""\n'
+        "raw = '''$!_toy.scale(xs)'''\n"
+        '# comment: $_toy.scale(xs) $_toy."scale"\n'
+        "a = $_toy.scale(xs)\n"
+        "b = $!_toy.scale(xs)\n"
+        "c = $outer($_toy.scale(xs), '$_toy.scale(xs)')\n"
+        's1 = $_toy."scale"\n'
+        "s2 = $_toy.sub.'norm'\n"
+    )
+    rewritten = rewrite_call_refs(
+        sample,
+        {"_toy.scale": "toy.scale"},
+        tmp_path,
+        prefix_map={"_toy": "toy"},
+    )
+    assert 'doc = "$_toy.scale(xs) and $_toy.\\"scale\\""' in rewritten
+    assert "raw = '''$!_toy.scale(xs)'''" in rewritten
+    assert '# comment: $_toy.scale(xs) $_toy."scale"' in rewritten
+    assert "a = $toy.scale(xs)" in rewritten
+    assert "b = $!toy.scale(xs)" in rewritten
+    assert "c = $outer($toy.scale(xs), '$_toy.scale(xs)')" in rewritten
+    assert 's1 = $toy."scale"' in rewritten
+    assert "s2 = $toy.sub.'norm'" in rewritten
+
+    # 2. Folder move (`_toy` -> `toy`) updates disk callers, prunes stale cache, preserves strings/comments
+    scale_nb = tmp_path / "notebooks" / "_toy" / "scale.ipynb"
+    norm_nb = tmp_path / "notebooks" / "_toy" / "normalize.ipynb"
+    caller_nb = tmp_path / "notebooks" / "pipeline.ipynb"
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Scale values by factor."},
+                {"msg_type": "code", "content": "%return [x * factor for x in xs]"},
+            ],
+            inputs_spec="xs, factor=2.0",
+        ),
+        scale_nb,
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Normalize using sibling scale helper."},
+                {"msg_type": "code", "content": "s = $scale(xs, factor=1.0)\n%return [x / sum(s) for x in s]"},
+            ],
+            inputs_spec="xs",
+        ),
+        norm_nb,
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {
+                    "msg_type": "code",
+                    "content": (
+                        "# note $_toy.scale(xs)\n"
+                        'label = "$_toy.scale(xs)"\n'
+                        'hits = $_toy."scale"\n'
+                        "%return $_toy.normalize(xs)"
+                    ),
+                }
+            ],
+            inputs_spec="xs",
+        ),
+        caller_nb,
+    )
+    stale_cache = tmp_path / ".litlib_cache" / "compiled" / "_toy" / "scale.py"
+    stale_cache.parent.mkdir(parents=True, exist_ok=True)
+    stale_cache.write_text("# stale\n", encoding="utf-8")
+
+    # Dry run leaves files intact
+    dry = move_notebooks(tmp_path, "_toy", "toy", dry_run=True)
+    assert len(dry["moved"]) == 2
+    assert scale_nb.is_file()
+    assert stale_cache.is_file()
+
+    # Real folder move
+    res = move_notebooks(tmp_path, "_toy", "toy")
+    assert len(res["moved"]) == 2
+    assert not scale_nb.exists()
+    assert (tmp_path / "notebooks" / "toy" / "scale.ipynb").is_file()
+    assert (tmp_path / "notebooks" / "toy" / "normalize.ipynb").is_file()
+    assert not stale_cache.exists()
+
+    caller_src = read_notebook(caller_nb).cells[0].source
+    assert "# note $_toy.scale(xs)" in caller_src
+    assert 'label = "$_toy.scale(xs)"' in caller_src
+    assert 'hits = $toy."scale"' in caller_src
+    assert "%return $toy.normalize(xs)" in caller_src
+
+    norm_src = read_notebook(tmp_path / "notebooks" / "toy" / "normalize.ipynb").cells[1].source
+    assert "$toy.scale(xs, factor=1.0)" in norm_src
+
+    # 3. Token-safe `_find_live_callers`: string/comment mentions must NOT block archiving
+    mention_only = tmp_path / "notebooks" / "notes_only.ipynb"
+    write_notebook(
+        messages_to_notebook(
+            [{"msg_type": "code", "content": '# $math.scale(xs)\ns = "$math.scale(xs)"\n%return s'}],
+            inputs_spec="",
+        ),
+        mention_only,
+    )
+    # Move `toy.scale` -> `math.scale` via CLI `litlib mv`
+    assert cli_main(["mv", "toy.scale", "math.scale", "--dir", str(tmp_path)]) == 0
+    assert (tmp_path / "notebooks" / "math" / "scale.ipynb").is_file()
+    assert "$math.scale(xs, factor=1.0)" in read_notebook(tmp_path / "notebooks" / "toy" / "normalize.ipynb").cells[1].source
+
+    # Archiving `math.scale` is blocked by `toy.normalize`, NOT `notes_only`
+    arch_dry = archive_notebooks(tmp_path, ["math.scale"], dry_run=True)
+    assert arch_dry["blocked"] == {"math.scale": ["toy.normalize"]}
+
+    # 4. Live dialog `&litlib_mv` (`rt.amove`) rewrites live cells via dialoghelper & refreshes index
+    dh = MockDialogHelper()
+    dev_nb_path = tmp_path / "notebooks" / "litlib" / "_dev.ipynb"
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "$math.scale([1, 2])"}]),
+        dev_nb_path,
+    )
+    mid_call = dh.add_msg('$math.scale(xs)\n# keep $math.scale(xs)\nmsg = "$math.scale(xs)"', msg_type="code")
+    mid_search = dh.add_msg('$math."scale"', msg_type="code")
+
+    ip = MockIPython()
+    rt = LitlibRuntime(root_dir=tmp_path, ip=ip, dialoghelper=dh)
+    rt._current_dialog_path = lambda: str(dev_nb_path)  # type: ignore[method-assign]
+
+    out = asyncio.run(rt.amove("math", "vec"))
+    assert "Moved 1 notebook(s)." in out
+    assert "Updated 2 cell(s) in current dialog live via dialoghelper" in out
+    assert (tmp_path / "notebooks" / "vec" / "scale.ipynb").is_file()
+    # Live dialog cells were updated via dialoghelper (not overwritten on disk)
+    assert "$vec.scale(xs)" in dh.read_msg(id=mid_call)["content"]
+    assert "# keep $math.scale(xs)" in dh.read_msg(id=mid_call)["content"]
+    assert 'msg = "$math.scale(xs)"' in dh.read_msg(id=mid_call)["content"]
+    assert dh.read_msg(id=mid_search)["content"] == '$vec."scale"'
+    assert "$math.scale([1, 2])" in read_notebook(dev_nb_path).cells[0].source
+    # Index refreshed to point at `vec.scale`
+    hits = rt.index.search("scale", prefix="vec")
+    assert any(h.call_name == "vec.scale" for h in hits.hits)
+
+
 
 
 
