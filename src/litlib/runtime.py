@@ -707,8 +707,8 @@ class LitlibRuntime:
             self._post_run_registered = True
 
     def _on_post_run_cell(self, _result: Any = None) -> None:
-        if self._standalone_sig_label and self.dh.available and not self._pending_post_run:
-            sig_lbl = self._standalone_sig_label
+        sig_lbl = getattr(self, "_standalone_sig_label", None)
+        if sig_lbl and self.dh.available and not self._pending_post_run:
             dlg_path = self._current_dialog_path() or ""
             self._pending_post_run.append(
                 lambda s=sig_lbl, d=dlg_path: self.dh.show_standalone_signature_pill(
