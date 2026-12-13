@@ -77,12 +77,12 @@ Open any SolveIt dialog in that directory. `litlib init` merges 2 tagged cells i
 <summary><strong>Under the hood, CLI &amp; configuration</strong></summary>
 
 ### Signatures, Named Arguments & Type Checks
-- **Zero-boilerplate inputs:** By default (`inputs_style = "meta"`), parameter signatures are inferred from your call and stored in `metadata.litlib.inputs`. When creating a helper or adding parameters via `$!`, positional arguments must be named variables/attributes (not bare literals) or keyword arguments (`factor=2` infers a literal default; `factor=f` stays required).
-- **Explicit overrides:** Add `# inputs: xs: list[float], factor: float = 2.0` (or `%inputs ...`) on line 1 anytime for explicit annotations/defaults.
+- **Zero-boilerplate inputs:** Parameter signatures are inferred from your call and stored in notebook metadata. When creating a helper or adding parameters via `$!`, positional arguments must be named variables/attributes (not bare literals) or keyword arguments (`factor=2` infers a literal default; `factor=f` stays required).
+- **Explicit overrides:** Add `# inputs: xs: list[float], factor: float = 2.0` on line 1 anytime for explicit annotations or defaults.
 - **Runtime contracts:** Bad call-site arguments or input-type mismatches raise a clean `TypeError` (with a `$!` edit tip) *without* unfolding. Return-type violations on `%return expr -> T` raise `TypeError` and keep the frame open; violations during compiled calls auto-unfold inline for debugging.
 
 ### Multi-`$` Cells & Nested Edits
-- **Multiple `$` calls in one cell** (`a = $step1(x)\nb = $step2(a)` or `$step2($step1(x))`): pauses cleanly on the first unfold and automatically resumes into the next `$` call on `%return`.
+- **Multiple `$` calls in one cell** (e.g. `a = $step1(x); b = $step2(a)` or `$step2($step1(x))`): pauses cleanly on the first unfold and automatically resumes into the next `$` call on `%return`.
 - **Nested `%return $!step2()` chaining:** stepping into `$!step2()` inside `$!step1()` unwinds straight back through `step1` on `%return`, while compiled `$step1()` runs `$step2()` directly without unfolding.
 - **Focus flow:** `Shift+Enter` on a `$` call advances focus to the next cell on `%return`; `Ctrl+Enter` / `Cmd+Enter` stays on the `$` call cell.
 
@@ -90,13 +90,12 @@ Open any SolveIt dialog in that directory. `litlib init` merges 2 tagged cells i
 - `litlib init` merges 2 tagged managed cells into any existing `CRAFT.ipynb` without touching your own cells (skipping `%autoreload` / `enable_cachy` if already present) and appends missing cache entries to `.gitignore`.
 - Hand-editing a managed cell opts it out of future overwrites (via `sha256`); use `--force-craft` to reset or `--remove-craft` to remove managed cells cleanly.
 
-### CLI & `.litlib.toml`
-- `litlib init [--no-autoreload] [--no-pycachy] [--inputs-style meta|comment|magic] [--verbose]`
+### CLI
+- `litlib init [--no-autoreload] [--no-pycachy] [--verbose]`
 - `litlib search "<query>" [--prefix stats]`
 - `litlib index [--force]`
 - `litlib archive <patterns...> [--restore] [--dry-run] [--force]` — move matching notebooks (`qa/*` or `qa.*`) to `notebooks/_archive/` (any `_`-prefixed folder/file stays private and unindexed) with live-caller warnings
 - `litlib clean [paths...]` — strip volatile code outputs, execution counts, and random cell IDs while keeping AI prompt replies & all native SolveIt/`litlib` metadata (also runs automatically on `%return`)
-- Live dialog tuning: `%litlib_config inputs_style=comment save=true`
 
 </details>
 
