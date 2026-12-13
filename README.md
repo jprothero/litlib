@@ -104,7 +104,7 @@ Open any SolveIt dialog in that directory. `litlib init` merges 2 tagged cells i
 
 ## Roadmap
 
-- **Local Jupyter / `nbclassic` support:** Auto-detect whether `litlib` is running inside SolveIt or a local notebook server and adapt inline frames accordingly.
+- **Local Jupyter / `nbclassic` & [`aai-coding`](https://github.com/AnswerDotAI/aai-coding) support:** Auto-detect whether `litlib` is running inside SolveIt or a local notebook server, adapt inline frames accordingly, and integrate with Answer.AI's `aai-coding` / `clikernel` workflow for local AI coding harnesses.
 - **Optional semantic search:** Pluggable local late-interaction / neural embeddings alongside BM25 for large notebook libraries.
 - **`litlib promote` / `export`:** Package a `notebooks/` tree into a standalone, pip-installable Python library (with tests) for use outside notebooks.
 - **`litlib docs`:** Generate a clean `nbdev`-style documentation site directly from `notebooks/`.
