@@ -2728,7 +2728,13 @@ def test_selfhost_fixed_point_and_spec_sync(tmp_path: Path) -> None:
     assert (docs_out / "ship.toml").is_file()
     assert (docs_out / "llms.txt").is_file()
     ship_toml = (docs_out / "ship.toml").read_text(encoding="utf-8")
-    assert 'ship-path = "."' in ship_toml and 'logo = "assets/icon.png"' in ship_toml and "nav-links" in ship_toml
+    assert (
+        'ship-path = "."' in ship_toml
+        and 'logo = "assets/icon-dark.png"' in ship_toml
+        and 'favicon = "assets/icon.png"' in ship_toml
+        and "nav-links" in ship_toml
+    )
+    assert (docs_out / "home.css").is_file()
     assert (docs_out / "getting_started.md").is_file()
     assert (docs_out / "walkthrough.md").is_file()
     assert (docs_out / "api" / "index.md").is_file()

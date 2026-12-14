@@ -182,9 +182,12 @@ def _detect_site_branding(root: Path, out: Path) -> dict[str, str]:
         for item in assets_src.iterdir():
             if item.is_file() and not item.name.startswith("."):
                 shutil.copy2(item, assets_dst / item.name)
-        for cand in ("icon.png", "logo-mark.svg", "logo.svg", "logo.png"):
+        for cand in ("icon-dark.svg", "icon-dark.png", "icon.png", "logo-mark.svg", "logo.svg", "logo.png"):
             if (assets_dst / cand).is_file():
                 branding["logo"] = f"assets/{cand}"
+                break
+        for cand in ("favicon.svg", "favicon.png", "icon.png", "logo-mark.svg", "logo.svg", "logo.png"):
+            if (assets_dst / cand).is_file():
                 branding["favicon"] = f"assets/{cand}"
                 break
         for light_name, dark_name in (("logo-light.svg", "logo-dark.svg"), ("logo-light.png", "logo-dark.png")):
