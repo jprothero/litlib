@@ -2592,10 +2592,14 @@ def test_docs_spec_sync_html_and_preview(
     assert cli_main(["docs", "toy", "--spec", str(spec_file), "--check", "--dir", str(tmp_path)]) == 0
 
     # SolveIt native-Markdown preview renders overview and single-helper pages cleanly
+    # (emitting `/dialog_?name=...` links when `JUPYGATE_ROOT` is set, and never dead `.md` URLs!)
+    monkeypatch.setenv("JUPYGATE_ROOT", str(tmp_path.parent))
     prev = preview_docs(tmp_path, "toy")
     assert "Toy Library" in prev._repr_markdown_() and "$toy.scale" in prev._repr_markdown_()
+    assert "/dialog_?name=" in prev._repr_markdown_() and "scale.md" not in prev._repr_markdown_()
     prev_item = preview_docs(tmp_path, "toy", item="scale")
     assert "# `$toy.scale`" in prev_item._repr_markdown_() and "## Implementation" in prev_item._repr_markdown_()
+    assert "/dialog_?name=" in prev_item._repr_markdown_() and "double.md" not in prev_item._repr_markdown_()
 
     # Wildcard `*` / omitted namespace documents ALL public notebooks across folders (using repo folder name as title)
     write_notebook(

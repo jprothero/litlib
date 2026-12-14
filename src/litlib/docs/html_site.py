@@ -6,11 +6,31 @@ from __future__ import annotations
 
 from .spec import DocEntry, _first_lead, _rel_md_href, _yaml_quote, collect_namespace_docs, sync_spec_file
 
+import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
-def _render_fastship_entry_md(e: DocEntry, by_name: dict[str, DocEntry], *, order: int = 1) -> str:
+def _solveit_dialog_href(root: Path, rel_path: str) -> str | None:
+    """When running inside SolveIt (`JUPYGATE_ROOT`), return a clickable `/dialog_?name=...` URL for `rel_path`."""
+    env_root = os.environ.get("JUPYGATE_ROOT")
+    if not env_root:
+        return None
+    try:
+        gw_rel = (root / rel_path).resolve().relative_to(Path(env_root).resolve()).as_posix()
+    except ValueError:
+        return None
+    return f"/dialog_?name={quote(gw_rel, safe='')}"
+
+def _render_fastship_entry_md(
+    e: DocEntry,
+    by_name: dict[str, DocEntry],
+    *,
+    order: int = 1,
+    href_fn: Callable[[DocEntry], str | None] | None = None,
+) -> str:
     """Render one sub-notebook as a `fastship`-ready Markdown page with YAML frontmatter & relative cross-links."""
     leaf = e.call_name.rsplit(".", 1)[-1]
     fm = [
@@ -34,19 +54,19 @@ def _render_fastship_entry_md(e: DocEntry, by_name: dict[str, DocEntry], *, orde
         for m in e.class_methods:
             body.append(f"- `{m}`")
         body.append("")
+    def _link_for(c: str) -> str:
+        if c not in by_name:
+            return f"`${c}`"
+        if href_fn is not None:
+            url = href_fn(by_name[c])
+            return f"[`${c}`]({url})" if url else f"`${c}`"
+        return f"[`${c}`]({_rel_md_href(e.rel_md, by_name[c].rel_md)})"
     if e.callees:
-        links = [
-            f"[`${c}`]({_rel_md_href(e.rel_md, by_name[c].rel_md)})" if c in by_name else f"`${c}`"
-            for c in e.callees
-        ]
+        links = [_link_for(c) for c in e.callees]
         body.append(f"**Calls:** {', '.join(links)}")
         body.append("")
     if e.callers:
-        links = [
-            f"[`${c}`]({_rel_md_href(e.rel_md, by_name[c].rel_md)})"
-            for c in e.callers
-            if c in by_name
-        ]
+        links = [_link_for(c) for c in e.callers if c in by_name]
         if links:
             body.append(f"**Called by:** {', '.join(links)}")
             body.append("")
@@ -72,6 +92,7 @@ def _render_fastship_index_md(
     *,
     title: str = "",
     notebooks_dir: str = "notebooks",
+    href_fn: Callable[[DocEntry], str | None] | None = None,
 ) -> str:
     """Render `index.md` for the root of a `fastship` docs tree."""
     label = title or clean_ns or notebooks_dir
@@ -104,13 +125,18 @@ def _render_fastship_index_md(
     body.append("")
     for grp, items in groups.items():
         if grp:
-            body.append(f"### [`{grp}`]({grp}/index.md)")
+            body.append(f"### `{grp}`" if href_fn is not None else f"### [`{grp}`]({grp}/index.md)")
             body.append("")
         body.append("| Callable | Kind | Summary |")
         body.append("|---|---|---|")
         for e in items:
             summ = (e.summary or "*(no description)*").replace("|", "\\|")
-            body.append(f"| [`${e.call_name}{e.signature}`]({e.rel_md}) | {e.kind} | {summ} |")
+            if href_fn is not None:
+                url = href_fn(e)
+                label_cell = f"[`${e.call_name}{e.signature}`]({url})" if url else f"`${e.call_name}{e.signature}`"
+            else:
+                label_cell = f"[`${e.call_name}{e.signature}`]({e.rel_md})"
+            body.append(f"| {label_cell} | {e.kind} | {summ} |")
         body.append("")
     return "\n".join(fm + body).rstrip() + "\n"
 
@@ -273,20 +299,22 @@ def preview_docs(
     root = Path(root_dir).resolve()
     clean_ns, entries, index_notes = collect_namespace_docs(root, namespace, notebooks_dir=notebooks_dir)
     by_name = {e.call_name: e for e in entries}
+    def href_fn(entry: DocEntry) -> str | None:
+        return _solveit_dialog_href(root, entry.rel_path)
     if item:
         q = item.strip().lstrip("$!")
         target = by_name.get(q) or (by_name.get(f"{clean_ns}.{q}") if clean_ns else None)
         if target is None:
             scope = f"`${clean_ns}`" if clean_ns else "`*`"
             raise FileNotFoundError(f"Helper `{item}` not found under {scope}.")
-        md = _render_fastship_entry_md(target, by_name)
+        md = _render_fastship_entry_md(target, by_name, href_fn=href_fn)
         # Strip YAML frontmatter for clean SolveIt Markdown cell rendering
         md_body = re.sub(r"^---\n.*?\n---\n+", "", md, count=1, flags=re.DOTALL)
         return DocsPreview(f"# `${target.call_name}`\n\n{md_body}", title=f"${target.call_name}")
 
     title = clean_ns or root.name
     ns_arg = f"{clean_ns!r}, " if clean_ns else ""
-    md = _render_fastship_index_md(clean_ns, entries, index_notes, title=title, notebooks_dir=notebooks_dir)
+    md = _render_fastship_index_md(clean_ns, entries, index_notes, title=title, notebooks_dir=notebooks_dir, href_fn=href_fn)
     md_body = re.sub(r"^---\n.*?\n---\n+", "", md, count=1, flags=re.DOTALL)
     md_body += (
         "\n---\n"
