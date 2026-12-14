@@ -2383,6 +2383,50 @@ def test_export_pure_dollar_package_and_safe_overwrite(tmp_path: Path) -> None:
         tmp_path / "notebooks" / "toy" / "sub" / "triple.ipynb",
     )
 
+    # Also test `SimpleNamespace` named module bundles (inline `.attr`, named destructuring, and module-object style)
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Named math bundle exported via SimpleNamespace."},
+                {
+                    "msg_type": "code",
+                    "content": (
+                        "#| export\n"
+                        "from types import SimpleNamespace\n\n"
+                        "OFFSET = 10\n"
+                        "def add_offset(x: float) -> float:\n"
+                        "    return x + OFFSET\n"
+                        "def mul2(x: float) -> float:\n"
+                        "    return x * 2\n"
+                    ),
+                },
+                {"msg_type": "code", "content": "%return SimpleNamespace(OFFSET=OFFSET, add_offset=add_offset, mul2=mul2)"},
+            ],
+            inputs_spec="",
+        ),
+        tmp_path / "notebooks" / "toy" / "math_bundle.ipynb",
+    )
+    write_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Consume SimpleNamespace bundle by name (zero positional tuple indices)."},
+                {
+                    "msg_type": "code",
+                    "content": (
+                        "#| export\n"
+                        "OFFSET = $.math_bundle().OFFSET\n"
+                        "_mb = $.math_bundle()\n"
+                        "add_offset = _mb.add_offset\n"
+                        "mb_mod = $.math_bundle()\n"
+                    ),
+                },
+                {"msg_type": "code", "content": "%return mb_mod.mul2(add_offset(x)) + OFFSET"},
+            ],
+            inputs_spec="x: float",
+        ),
+        tmp_path / "notebooks" / "toy" / "use_bundle.ipynb",
+    )
+
     out_dir = tmp_path / "exported_toy"
     # Pre-seed a hand-written README.md to verify it is never clobbered
     out_dir.mkdir()
@@ -2391,9 +2435,15 @@ def test_export_pure_dollar_package_and_safe_overwrite(tmp_path: Path) -> None:
     res = export_namespace(tmp_path, "toy", out_dir)
     assert res["package"] == "toy"
     assert res["modules"]["toy.RunningStats"]["kind"] == "symbol"
+    assert res["modules"]["toy.math_bundle"]["kind"] == "symbol"
     assert res["modules"]["toy.scale"]["kind"] == "function"
     assert (out_dir / "pyproject.toml").is_file()
     assert (out_dir / "README.md").read_text(encoding="utf-8") == "# Hand-written README\n"
+    # Unused `SimpleNamespace` import is stripped cleanly from the exported module!
+    assert "from types import SimpleNamespace" not in (out_dir / "src" / "toy" / "math_bundle.py").read_text(encoding="utf-8")
+    # Repeat export without edits reports every file unchanged (no pointless mtime churn!)
+    res_noop = export_namespace(tmp_path, "toy", out_dir)
+    assert len(res_noop["unchanged"]) == len(res_noop["written"])
 
     # Zero `litlib` dependency in any generated file!
     for pyf in (out_dir / "src" / "toy").rglob("*.py"):
@@ -2412,6 +2462,7 @@ def test_export_pure_dollar_package_and_safe_overwrite(tmp_path: Path) -> None:
                 "assert 'litlib' not in sys.modules\n"
                 "assert toy.scale([1.0, 2.0], factor=3.0) == [3.0, 6.0]\n"
                 "assert toy.normalize([1.0, 3.0]) == [0.25, 0.75]\n"
+                "assert toy.use_bundle(5.0) == 40.0\n"
                 "rs = toy.RunningStats([1.0, 2.0])\n"
                 "rs.add(4.0)\n"
                 "assert isinstance(rs, toy.RunningStats) and rs.scaled(2.0) == [2.0, 4.0, 8.0]\n"
@@ -2623,6 +2674,32 @@ def test_selfhost_fixed_point_and_spec_sync(tmp_path: Path) -> None:
     assert (docs_out / "ship.toml").is_file()
     assert (docs_out / "llms.txt").is_file()
     assert "Self-Hosted Literate Architecture" in (docs_out / "index.md").read_text(encoding="utf-8")
+
+    # 4. Stage-1 executes every self-hosted notebook live via `$` AND reloads nested subpackage leaves cleanly!
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from pathlib import Path\n"
+                "import litlib\n"
+                "from litlib.resolver import iter_prefix_notebooks, call_name_from_path\n"
+                "root = Path(" + repr(str(repo_root)) + ")\n"
+                "rt = litlib.LitlibRuntime(root_dir=root)\n"
+                "nbs = iter_prefix_notebooks(root, 'litlib')\n"
+                "assert len(nbs) >= 25\n"
+                "for p in nbs:\n"
+                "    rt.call(call_name_from_path(p, root))\n"
+                "litlib._reload_submodules()\n"
+                "assert litlib.LitlibRuntime is __import__('litlib.runtime', fromlist=['LitlibRuntime']).LitlibRuntime\n"
+                "print('STAGE1_LIVE_AND_RELOAD_OK')\n"
+            ),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
 
 
 

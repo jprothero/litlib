@@ -50,26 +50,63 @@ _SUBMODULE_ORDER = (
 _RELOAD_ON_NEXT_LOAD = False
 
 
-def _reload_submodules() -> None:
-    """Reload internal submodules in dependency order so `%reload_ext` refreshes dataclasses cleanly."""
-    global LitlibConfig, LitlibRuntime, NotebookIndex, SearchHit, SearchResults
-    global ipython_input_transformer, load_config, save_config, transform_source, __version__
+_LEAF_RANK = {
+    "constants": 0,
+    "types": 0,
+    "paths": 0,
+    "scoring": 0,
+    "codegen": 0,
+    "spec": 0,
+    "bridge": 0,
+    "craft": 0,
+    "LitlibConfig": 1,
+    "parsers": 1,
+    "codec": 1,
+    "LitlibRuntime": 9,
+    "commands": 9,
+}
 
-    for mod_name in _SUBMODULE_ORDER:
-        mod = sys.modules.get(mod_name)
+
+def _reload_submodules() -> None:
+    """Reload internal submodules (including nested subpackage leaves) in dependency order on `%reload_ext`."""
+    global LitlibConfig, LitlibRuntime, NotebookIndex, SearchHit, SearchResults, DocsPreview
+    global ipython_input_transformer, load_config, save_config, transform_source, __version__
+    global build_docs, preview_docs, render_namespace_spec, sync_spec_file, export_namespace, publish_namespace
+    global sync_craft_on_load
+
+    for pkg_name in _SUBMODULE_ORDER:
+        prefix = f"{pkg_name}."
+        leaf_names = sorted(
+            (name for name in list(sys.modules) if name.startswith(prefix)),
+            key=lambda nm: (_LEAF_RANK.get(nm.rsplit(".", 1)[-1], 5), nm),
+        )
+        for leaf in leaf_names:
+            mod = sys.modules.get(leaf)
+            if mod is not None:
+                importlib.reload(mod)
+        mod = sys.modules.get(pkg_name)
         if mod is not None:
             importlib.reload(mod)
 
-    from litlib import config as _cfg
-    from litlib import index as _idx
-    from litlib import runtime as _rt
-    from litlib import transform as _tf
+    _cli = importlib.import_module("litlib.cli")
+    _cfg = importlib.import_module("litlib.config")
+    _docs = importlib.import_module("litlib.docs")
+    _exp = importlib.import_module("litlib.exporter")
+    _idx = importlib.import_module("litlib.index")
+    _pub = importlib.import_module("litlib.publisher")
+    _rt = importlib.import_module("litlib.runtime")
+    _tf = importlib.import_module("litlib.transform")
 
     __version__ = _cfg.PACKAGE_VERSION
     LitlibConfig, load_config, save_config = _cfg.LitlibConfig, _cfg.load_config, _cfg.save_config
+    DocsPreview, build_docs, preview_docs = _docs.DocsPreview, _docs.build_docs, _docs.preview_docs
+    render_namespace_spec, sync_spec_file = _docs.render_namespace_spec, _docs.sync_spec_file
+    export_namespace = _exp.export_namespace
     NotebookIndex, SearchHit, SearchResults = _idx.NotebookIndex, _idx.SearchHit, _idx.SearchResults
+    publish_namespace = _pub.publish_namespace
     LitlibRuntime = _rt.LitlibRuntime
     ipython_input_transformer, transform_source = _tf.ipython_input_transformer, _tf.transform_source
+    sync_craft_on_load = _cli.sync_craft_on_load
 
 
 def load_ipython_extension(ip: Any) -> LitlibRuntime:

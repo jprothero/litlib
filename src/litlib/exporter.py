@@ -64,7 +64,8 @@ class _NotebookPlan:
     nb_path: Path
     module_parts: tuple[str, ...]  # e.g. ("toy", "scale") or ("litlib", "config", "LitlibConfig")
     exported_symbols: tuple[str, ...]  # e.g. ("scale",) or ("ParamSpec", "ParsedInputs", "ParsedReturn")
-    is_symbol_module: bool  # True for 0-arg `%return Sym` or `%return (Sym1, Sym2, ...)` notebooks
+    is_symbol_module: bool  # True for 0-arg `%return Sym`, `%return (S1, S2)`, or `%return SimpleNamespace(...)`
+    is_namespace_bundle: bool  # True specifically for `%return SimpleNamespace(k=v, ...)` named module bundles
     docstring: str
     parsed_inputs: ParsedInputs | None
     return_type: str | None
@@ -189,12 +190,6 @@ def _rewrite_dollar_to_python(
                     )
                 callee = plans[target_name]
                 py_ident = symbol_aliases[target_name]
-                if target_name != caller_call_name:
-                    pair = (callee.primary_symbol, None if py_ident == callee.primary_symbol else py_ident)
-                    lst = direct_imports.setdefault(target_name, [])
-                    if pair not in lst:
-                        lst.append(pair)
-
                 inner_raw = code[ws + 1 : close_idx]
                 inner_clean, _, _ = _strip_call_arg_annotations(inner_raw)
                 inner_rw = _rewrite_dollar_to_python(
@@ -210,6 +205,26 @@ def _rewrite_dollar_to_python(
                 ).strip()
 
                 next_idx = close_idx + 1
+                # Named bundle attribute access: `$pkg.mod().sym` -> `from ..pkg.mod import sym` + `sym`
+                if callee.is_namespace_bundle and not inner_rw and next_idx < n and code[next_idx] == ".":
+                    m_attr = re.match(r"\.([A-Za-z_][A-Za-z0-9_]*)", code[next_idx:])
+                    if m_attr and m_attr.group(1) in callee.exported_symbols:
+                        attr_name = m_attr.group(1)
+                        if target_name != caller_call_name:
+                            pair = (attr_name, None)
+                            lst = direct_imports.setdefault(target_name, [])
+                            if pair not in lst:
+                                lst.append(pair)
+                        out.append(attr_name)
+                        i = next_idx + len(m_attr.group(0))
+                        continue
+
+                if target_name != caller_call_name:
+                    pair = (callee.primary_symbol, None if py_ident == callee.primary_symbol else py_ident)
+                    lst = direct_imports.setdefault(target_name, [])
+                    if pair not in lst:
+                        lst.append(pair)
+
                 ret_ws = next_idx
                 while ret_ws < n and code[ret_ws] in (" ", "\t"):
                     ret_ws += 1
@@ -280,21 +295,261 @@ def _rewrite_unpack_imports(
     return "\n".join(kept_lines).strip()
 
 
-def _is_declarative_mod_stmt(stmt: ast.stmt) -> bool:
+def _is_litlib_zero_arg_call(node: ast.AST) -> str | None:
+    """If `node` is `__litlib__.call('<ref>', ...)` with 0 user args, return `<ref>` else None."""
+    if not isinstance(node, ast.Call):
+        return None
+    fn = node.func
+    if not (
+        isinstance(fn, ast.Attribute)
+        and isinstance(fn.value, ast.Name)
+        and fn.value.id == "__litlib__"
+        and fn.attr == "call"
+    ):
+        return None
+    if len(node.args) != 1 or not (isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+        return None
+    if any(kw.arg and not kw.arg.startswith("_") for kw in node.keywords):
+        return None
+    return node.args[0].value
+
+
+def _rewrite_namespace_imports(
+    blocks: list[str],
+    *,
+    caller_nb_path: Path,
+    caller_call_name: str,
+    namespace: str,
+    plans: dict[str, _NotebookPlan],
+    root_dir: Path,
+    notebooks_dir: str,
+    direct_imports: dict[str, list[tuple[str, str | None]]],
+    module_imports: dict[str, list[tuple[str, str | None]]],
+) -> list[str]:
+    """Rewrite named `SimpleNamespace` module imports across `blocks` into clean PEP 328 relative imports.
+
+    Supports:
+    - `sym = $pkg.mod().sym` / `alias = $pkg.mod().sym` -> `from ..pkg.mod import sym [as alias]`
+    - `_m = $pkg.mod()` + `a, b = _m.a, _m.b` (single or multiline) -> `from ..pkg.mod import a, b`
+    - `m = $pkg.mod()` used as `m.fn(...)` in the body -> `from ..pkg import mod [as m]`
+    """
+    if not blocks:
+        return blocks
+    ns_prefix = f"{namespace}."
+
+    def _resolve_ns_bundle(raw_ref: str) -> tuple[str, _NotebookPlan] | None:
+        try:
+            _, target_name = resolve_notebook_path(
+                raw_ref, root_dir, notebooks_dir=notebooks_dir, current_dialog=caller_nb_path
+            )
+        except ValueError:
+            return None
+        if (target_name != namespace and not target_name.startswith(ns_prefix)) or target_name not in plans:
+            return None
+        callee = plans[target_name]
+        if not callee.is_namespace_bundle:
+            return None
+        return target_name, callee
+
+    # Parse each block individually (tracking bound namespace variables across blocks in order)
+    parsed_blocks: list[tuple[str, ast.Module | None]] = []
+    for blk in blocks:
+        try:
+            tree = ast.parse(transform_source(blk, strip_edit=True))
+        except SyntaxError:
+            tree = None
+        parsed_blocks.append((blk, tree))
+
+    ns_vars: dict[str, tuple[str, _NotebookPlan]] = {}
+    drop_by_block: list[set[int]] = [set() for _ in blocks]
+
+    for b_idx, (_, tree) in enumerate(parsed_blocks):
+        if tree is None:
+            continue
+        for s_idx, stmt in enumerate(tree.body):
+            if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+                continue
+            tgt = stmt.targets[0]
+            val = stmt.value
+            # Pattern 1: `var = $pkg.mod()`
+            if isinstance(tgt, ast.Name):
+                raw_ref = _is_litlib_zero_arg_call(val)
+                if raw_ref is not None:
+                    resolved = _resolve_ns_bundle(raw_ref)
+                    if resolved is not None:
+                        ns_vars[tgt.id] = resolved
+                        drop_by_block[b_idx].add(s_idx)
+                        continue
+            # Pattern 2: `alias = $pkg.mod().attr`
+            if isinstance(tgt, ast.Name) and isinstance(val, ast.Attribute):
+                raw_ref = _is_litlib_zero_arg_call(val.value)
+                if raw_ref is not None:
+                    resolved = _resolve_ns_bundle(raw_ref)
+                    if resolved is not None and val.attr in resolved[1].exported_symbols:
+                        target_name, _ = resolved
+                        if target_name != caller_call_name:
+                            pair = (val.attr, None if tgt.id == val.attr else tgt.id)
+                            lst = direct_imports.setdefault(target_name, [])
+                            if pair not in lst:
+                                lst.append(pair)
+                        drop_by_block[b_idx].add(s_idx)
+                        continue
+            # Pattern 3: `x = var.attr` or `x, y = var.a, var.b` (single or multiline!)
+            pairs_to_extract: list[tuple[str, str, str]] = []
+            if isinstance(tgt, ast.Name) and isinstance(val, ast.Attribute) and isinstance(val.value, ast.Name):
+                if val.value.id in ns_vars and val.attr in ns_vars[val.value.id][1].exported_symbols:
+                    pairs_to_extract.append((val.value.id, val.attr, tgt.id))
+            elif (
+                isinstance(tgt, (ast.Tuple, ast.List))
+                and isinstance(val, (ast.Tuple, ast.List))
+                and len(tgt.elts) == len(val.elts)
+                and len(tgt.elts) > 0
+            ):
+                all_ok = True
+                for t_el, v_el in zip(tgt.elts, val.elts, strict=True):
+                    if (
+                        isinstance(t_el, ast.Name)
+                        and isinstance(v_el, ast.Attribute)
+                        and isinstance(v_el.value, ast.Name)
+                        and v_el.value.id in ns_vars
+                        and v_el.attr in ns_vars[v_el.value.id][1].exported_symbols
+                    ):
+                        pairs_to_extract.append((v_el.value.id, v_el.attr, t_el.id))
+                    else:
+                        all_ok = False
+                        break
+                if not all_ok:
+                    pairs_to_extract = []
+            if pairs_to_extract:
+                for var_nm, attr_nm, tgt_nm in pairs_to_extract:
+                    target_name, _ = ns_vars[var_nm]
+                    if target_name != caller_call_name and tgt_nm != "_":
+                        pair = (attr_nm, None if tgt_nm == attr_nm else tgt_nm)
+                        lst = direct_imports.setdefault(target_name, [])
+                        if pair not in lst:
+                            lst.append(pair)
+                drop_by_block[b_idx].add(s_idx)
+
+    # Check if any bound `ns_vars` name is still referenced in remaining statements (module-style `paths.fn(...)`)
+    if ns_vars:
+        still_used: set[str] = set()
+        for b_idx, (_, tree) in enumerate(parsed_blocks):
+            if tree is None:
+                continue
+            for s_idx, stmt in enumerate(tree.body):
+                if s_idx in drop_by_block[b_idx]:
+                    continue
+                for node in ast.walk(stmt):
+                    if isinstance(node, ast.Name) and node.id in ns_vars:
+                        still_used.add(node.id)
+        for var_nm in sorted(still_used):
+            target_name, callee = ns_vars[var_nm]
+            if target_name != caller_call_name:
+                mod_leaf = callee.module_parts[-1]
+                pair = (mod_leaf, None if var_nm == mod_leaf else var_nm)
+                lst = module_imports.setdefault(target_name, [])
+                if pair not in lst:
+                    lst.append(pair)
+
+    out_blocks: list[str] = []
+    for b_idx, (blk, tree) in enumerate(parsed_blocks):
+        if tree is None or not drop_by_block[b_idx]:
+            out_blocks.append(blk)
+            continue
+        lines = blk.splitlines()
+        drop_ranges: list[tuple[int, int]] = []
+        for s_idx in drop_by_block[b_idx]:
+            st = tree.body[s_idx]
+            drop_ranges.append((st.lineno, st.end_lineno or st.lineno))
+        kept = [
+            ln for lno, ln in enumerate(lines, 1) if not any(lo <= lno <= hi for lo, hi in drop_ranges)
+        ]
+        cleaned = "\n".join(kept).strip()
+        if cleaned:
+            out_blocks.append(cleaned)
+    return out_blocks
+
+
+def _strip_unused_simplenamespace_import(blocks: list[str]) -> list[str]:
+    """Drop `from types import SimpleNamespace` if `SimpleNamespace` is no longer referenced after stripping `%return`."""
+    joined = "\n\n".join(b for b in blocks if b.strip()).strip()
+    if not joined or "SimpleNamespace" not in joined:
+        return blocks
+    try:
+        tree = ast.parse(joined)
+    except SyntaxError:
+        return blocks
+    # Check whether `SimpleNamespace` is referenced anywhere outside import statements
+    used = False
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            continue
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Name) and node.id == "SimpleNamespace":
+                used = True
+                break
+        if used:
+            break
+    if used:
+        return blocks
+
+    out: list[str] = []
+    for blk in blocks:
+        try:
+            bt = ast.parse(blk)
+        except SyntaxError:
+            out.append(blk)
+            continue
+        lines = blk.splitlines()
+        drop_ranges: list[tuple[int, int]] = []
+        replace_lines: dict[int, str] = {}
+        for st in bt.body:
+            if isinstance(st, ast.ImportFrom) and st.module == "types":
+                kept_aliases = [a for a in st.names if (a.asname or a.name) != "SimpleNamespace"]
+                if len(kept_aliases) != len(st.names):
+                    if not kept_aliases:
+                        drop_ranges.append((st.lineno, st.end_lineno or st.lineno))
+                    else:
+                        drop_ranges.append((st.lineno + 1, st.end_lineno or st.lineno))
+                        spec = ", ".join(f"{a.name} as {a.asname}" if a.asname else a.name for a in kept_aliases)
+                        replace_lines[st.lineno] = f"from types import {spec}"
+        if not drop_ranges and not replace_lines:
+            out.append(blk)
+            continue
+        new_lines: list[str] = []
+        for lno, ln in enumerate(lines, 1):
+            if lno in replace_lines:
+                new_lines.append(replace_lines[lno])
+            elif any(lo <= lno <= hi for lo, hi in drop_ranges):
+                continue
+            else:
+                new_lines.append(ln)
+        c = "\n".join(new_lines).strip()
+        if c:
+            out.append(c)
+    return out
+
+
+def _is_declarative_mod_stmt(stmt: ast.stmt, ns_vars: set[str] | None = None) -> bool:
     """Return True if `stmt` is a declarative module-level definition (import, `$` unpack, class, def, constant/type)."""
     if isinstance(stmt, (ast.Import, ast.ImportFrom, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
         return True
     if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
         return True  # module docstring
-    if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call):
-        fn = stmt.value.func
-        if (
-            isinstance(fn, ast.Attribute)
-            and isinstance(fn.value, ast.Name)
-            and fn.value.id == "__litlib__"
-            and fn.attr == "call"
-        ):
-            return True  # `$` import/unpack binding (`A, b = $.mod()`)
+    if isinstance(stmt, ast.Assign):
+        val = stmt.value
+        if _is_litlib_zero_arg_call(val) is not None:
+            return True  # `$` import/unpack binding (`A, b = $.mod()` or `_m = $.mod()`)
+        if isinstance(val, ast.Attribute) and _is_litlib_zero_arg_call(val.value) is not None:
+            return True  # `sym = $.mod().sym`
+        if ns_vars:
+            if isinstance(val, ast.Attribute) and isinstance(val.value, ast.Name) and val.value.id in ns_vars:
+                return True  # `sym = _m.sym`
+            if isinstance(val, (ast.Tuple, ast.List)) and val.elts and all(
+                isinstance(e, ast.Attribute) and isinstance(e.value, ast.Name) and e.value.id in ns_vars
+                for e in val.elts
+            ):
+                return True  # `a, b = _m.a, _m.b`
     if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
         names = _assigned_names_in_stmt(stmt)
         if not names:
@@ -321,32 +576,57 @@ def _strip_final_return(blocks: list[str]) -> list[str]:
     return [trimmed] if trimmed else []
 
 
-def _extract_returned_symbols(blocks: list[str]) -> tuple[tuple[str, ...] | None, list[str]]:
-    """Inspect whether a 0-arg notebook is a declarative symbol/class/constant bundle ending in `return Sym` / `return (S1, S2)`.
+def _extract_returned_symbols(blocks: list[str]) -> tuple[tuple[str, ...] | None, bool, list[str]]:
+    """Inspect whether a 0-arg notebook is a declarative symbol/class/constant/SimpleNamespace bundle.
 
     Imperative 0-arg functions (e.g. `p = ArgumentParser(); p.add_argument(...); return p`) stay normal `def fn():` functions!
-    Returns `(returned_names | None, blocks_without_final_return)`.
+    Returns `(returned_names | None, is_namespace_bundle, blocks_without_final_return)`.
     """
     joined = "\n\n".join(b for b in blocks if b.strip()).strip()
     if not joined:
-        return None, blocks
+        return None, False, blocks
     try:
         tree = ast.parse(joined)
     except SyntaxError:
-        return None, blocks
+        return None, False, blocks
     if not tree.body or not isinstance(tree.body[-1], ast.Return):
-        return None, blocks
-    if not all(_is_declarative_mod_stmt(stmt) for stmt in tree.body[:-1]):
-        return None, blocks
+        return None, False, blocks
+
+    ns_vars: set[str] = set()
+    for stmt in tree.body[:-1]:
+        if not _is_declarative_mod_stmt(stmt, ns_vars):
+            return None, False, blocks
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+            and _is_litlib_zero_arg_call(stmt.value) is not None
+        ):
+            ns_vars.add(stmt.targets[0].id)
+
     ret_stmt = tree.body[-1]
     val = ret_stmt.value
     names: list[str] = []
+    is_ns_bundle = False
     if isinstance(val, ast.Name):
         names = [val.id]
     elif isinstance(val, ast.Tuple) and val.elts and all(isinstance(e, ast.Name) for e in val.elts):
         names = [e.id for e in val.elts if isinstance(e, ast.Name)]
+    elif isinstance(val, ast.Call) and not val.args and val.keywords:
+        fn = val.func
+        is_sn = (isinstance(fn, ast.Name) and fn.id == "SimpleNamespace") or (
+            isinstance(fn, ast.Attribute)
+            and isinstance(fn.value, ast.Name)
+            and fn.value.id == "types"
+            and fn.attr == "SimpleNamespace"
+        )
+        if is_sn and all(kw.arg and isinstance(kw.value, ast.Name) and kw.arg == kw.value.id for kw in val.keywords):
+            names = [kw.arg for kw in val.keywords if kw.arg]
+            is_ns_bundle = True
+        else:
+            return None, False, blocks
     else:
-        return None, blocks
+        return None, False, blocks
 
     defined: set[str] = set()
     for stmt in tree.body[:-1]:
@@ -359,12 +639,12 @@ def _extract_returned_symbols(blocks: list[str]) -> tuple[tuple[str, ...] | None
             defined.update(_assigned_names_in_stmt(stmt))
 
     if not all(nm in defined for nm in names):
-        return None, blocks
+        return None, False, blocks
 
     lines = joined.splitlines()
     start_lno = getattr(ret_stmt, "lineno", len(lines))
     trimmed = "\n".join(lines[: start_lno - 1]).strip()
-    return tuple(names), ([trimmed] if trimmed else [])
+    return tuple(names), is_ns_bundle, ([trimmed] if trimmed else [])
 
 
 def _strip_self_assign_noop(block_code: str, imported_names: set[str]) -> str:
@@ -528,7 +808,7 @@ def export_namespace(
         raw_blocks_by_nb[cname] = (futs, raw_blks, param_names)
 
         ast_safe_blks = [transform_source(blk, strip_edit=True) for blk in raw_blks]
-        ret_syms, _ = _extract_returned_symbols(ast_safe_blks)
+        ret_syms, is_ns_bundle, _ = _extract_returned_symbols(ast_safe_blks)
         is_symbol_mod = (not parsed_in or not parsed_in.params) and ret_syms is not None
 
         if cname == clean_ns:
@@ -545,6 +825,7 @@ def export_namespace(
             module_parts=mod_parts,
             exported_symbols=exported_syms,
             is_symbol_module=is_symbol_mod,
+            is_namespace_bundle=is_symbol_mod and is_ns_bundle,
             docstring=doc,
             parsed_inputs=parsed_in,
             return_type=ret_type,
@@ -558,9 +839,21 @@ def export_namespace(
         futs, raw_blks, param_names = raw_blocks_by_nb[cname]
         aliases = _build_symbol_aliases(cname, plan, plans)
         direct_imports: dict[str, list[tuple[str, str | None]]] = {}
+        module_imports: dict[str, list[tuple[str, str | None]]] = {}
 
+        ns_rewritten_blks = _rewrite_namespace_imports(
+            raw_blks,
+            caller_nb_path=plan.nb_path,
+            caller_call_name=cname,
+            namespace=clean_ns,
+            plans=plans,
+            root_dir=root,
+            notebooks_dir=notebooks_dir,
+            direct_imports=direct_imports,
+            module_imports=module_imports,
+        )
         rewritten_blks: list[str] = []
-        for blk in raw_blks:
+        for blk in ns_rewritten_blks:
             blk_unpacked = _rewrite_unpack_imports(
                 blk,
                 caller_nb_path=plan.nb_path,
@@ -588,13 +881,21 @@ def export_namespace(
 
         imported_ident_set = {
             (alias or sym) for pairs in direct_imports.values() for sym, alias in pairs
+        } | {
+            (alias or sym) for pairs in module_imports.values() for sym, alias in pairs
         }
-        plan.referenced_callees = set(direct_imports.keys()) - {cname}
-        rel_imports = sorted(
+        plan.referenced_callees = (set(direct_imports.keys()) | set(module_imports.keys())) - {cname}
+        rel_import_stmts = [
             _relative_import_stmt(plan.module_parts, plans[c].module_parts, sorted(direct_imports[c]))
             for c in plan.referenced_callees
             if direct_imports.get(c)
-        )
+        ]
+        for c in plan.referenced_callees:
+            if module_imports.get(c):
+                rel_import_stmts.append(
+                    _relative_import_stmt(plan.module_parts, plans[c].module_parts[:-1], sorted(module_imports[c]))
+                )
+        rel_imports = sorted(rel_import_stmts)
 
         header = f"{AUTO_EXPORT_MARKER} from {plan.rel_nb_path} — do not edit by hand"
         sections: list[str] = [header]
@@ -611,6 +912,8 @@ def export_namespace(
                 c_blk for blk in rewritten_blks if (c_blk := _strip_self_assign_noop(blk, imported_ident_set))
             ]
             mod_body_blks = _strip_final_return(cleaned_blks)
+            if plan.is_namespace_bundle:
+                mod_body_blks = _strip_unused_simplenamespace_import(mod_body_blks)
             if mod_body_blks:
                 sections.append("\n\n".join(mod_body_blks))
         else:
@@ -688,14 +991,27 @@ def export_namespace(
                 module_parts=pkg_parts,
                 exported_symbols=(),
                 is_symbol_module=True,
+                is_namespace_bundle=False,
                 docstring=init_doc,
                 parsed_inputs=None,
                 return_type=None,
             )
             i_aliases = _build_symbol_aliases(init_plan.call_name, init_plan, plans)
             i_imports: dict[str, list[tuple[str, str | None]]] = {}
+            i_mod_imports: dict[str, list[tuple[str, str | None]]] = {}
+            i_ns_blks = _rewrite_namespace_imports(
+                i_blks,
+                caller_nb_path=custom_init_nb,
+                caller_call_name=init_plan.call_name,
+                namespace=clean_ns,
+                plans=plans,
+                root_dir=root,
+                notebooks_dir=notebooks_dir,
+                direct_imports=i_imports,
+                module_imports=i_mod_imports,
+            )
             i_rw: list[str] = []
-            for blk in i_blks:
+            for blk in i_ns_blks:
                 blk_u = _rewrite_unpack_imports(
                     blk,
                     caller_nb_path=custom_init_nb,
@@ -721,11 +1037,23 @@ def export_namespace(
                         direct_imports=i_imports,
                     )
                 )
-            i_rel_imports = sorted(
+            i_imported_idents = {
+                (alias or sym) for pairs in i_imports.values() for sym, alias in pairs
+            } | {
+                (alias or sym) for pairs in i_mod_imports.values() for sym, alias in pairs
+            }
+            i_rw = [c_b for b in i_rw if (c_b := _strip_self_assign_noop(b, i_imported_idents))]
+            i_rel_stmts = [
                 _relative_import_stmt(pkg_parts, plans[c].module_parts, sorted(i_imports[c]))
                 for c in i_imports
                 if i_imports.get(c)
-            )
+            ]
+            for c in i_mod_imports:
+                if i_mod_imports.get(c):
+                    i_rel_stmts.append(
+                        _relative_import_stmt(pkg_parts, plans[c].module_parts[:-1], sorted(i_mod_imports[c]))
+                    )
+            i_rel_imports = sorted(i_rel_stmts)
             i_sections: list[str] = [f"{AUTO_EXPORT_MARKER} from {init_plan.rel_nb_path} — do not edit by hand"]
             if init_doc:
                 i_sections.append(_format_docstring(init_doc))
@@ -783,11 +1111,16 @@ def export_namespace(
                     _prune_empty_parents(existing_py, pkg_root)
 
     written: list[str] = []
+    unchanged: list[str] = []
     for fpath, content in sorted(generated_files.items()):
-        written.append(fpath.relative_to(out).as_posix())
+        rel_str = fpath.relative_to(out).as_posix()
+        written.append(rel_str)
         if not dry_run:
-            fpath.parent.mkdir(parents=True, exist_ok=True)
-            fpath.write_text(content, encoding="utf-8", newline="\n")
+            if fpath.is_file() and fpath.read_text(encoding="utf-8") == content:
+                unchanged.append(rel_str)
+            else:
+                fpath.parent.mkdir(parents=True, exist_ok=True)
+                fpath.write_text(content, encoding="utf-8", newline="\n")
 
     pyproject_path = out / "pyproject.toml"
     scaffolded_pyproject = False
@@ -802,6 +1135,7 @@ def export_namespace(
         "package": pkg_name,
         "out_dir": str(out),
         "written": written,
+        "unchanged": unchanged,
         "pruned": pruned,
         "scaffolded_pyproject": scaffolded_pyproject,
         "modules": {
