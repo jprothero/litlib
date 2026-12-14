@@ -8,7 +8,7 @@ from typing import Any
 
 from litlib.config import PACKAGE_VERSION as __version__
 from litlib.config import LitlibConfig, load_config, save_config
-from litlib.docs import DocsPreview, build_docs, create_fasthtml_app, preview_docs, render_namespace_spec, sync_spec_file
+from litlib.docs import DocsPreview, build_docs, preview_docs, render_namespace_spec, sync_spec_file
 from litlib.exporter import export_namespace
 from litlib.index import NotebookIndex, SearchHit, SearchResults
 from litlib.publisher import publish_namespace
@@ -24,7 +24,6 @@ __all__ = [
     "SearchHit",
     "SearchResults",
     "build_docs",
-    "create_fasthtml_app",
     "export_namespace",
     "load_config",
     "save_config",

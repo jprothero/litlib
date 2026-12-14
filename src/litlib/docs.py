@@ -1,9 +1,19 @@
-"""Auto-synced agent specs, GitHub Pages static HTML docs, and SolveIt/FastHTML live preview (`litlib docs`)."""
+"""`fastship`-native documentation generator, `llms.txt`, and auto-synced agent specs (`litlib docs`).
+
+Generates a plug-and-play `fastship` (`ship.fast.ai`) Markdown source tree (`ship.toml`, `index.md`,
+folder-mirrored `.md` pages with YAML frontmatter & relative cross-links, and `llms.txt`) directly from
+`notebooks/<namespace>/`:
+- When `fastship` (`pip install fastship`) is installed, `--build` / `--preview` delegates straight to
+  `fastship.site.Site` / `ship-preview` to render the full `ship.fast.ai` site (Pagefind search, `mdhtml`
+  syntax highlighting, dark/light theme, sidebar, right TOC, `.md` copies, and `llms.txt`).
+- Even without `fastship`, all emitted `.md` files and `llms.txt` are clean, browsable Markdown on GitHub,
+  and `$_litlib.docs("pkg")` / `$_litlib.docs("pkg.mod")` renders cleanly via SolveIt's native Markdown renderer.
+"""
 
 from __future__ import annotations
 
 import ast
-import html
+import posixpath
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,8 +44,8 @@ class DocEntry:
     """Extracted documentation metadata for one sub-notebook."""
 
     call_name: str
-    slug: str  # URL-safe file stem, e.g. `scale` or `sub__deep`
-    rel_path: str
+    rel_md: str  # Relative Markdown path inside the fastship docs tree, e.g. `config/LitlibConfig.md` or `scale.md`
+    rel_path: str  # Source notebook path relative to repo root
     signature: str
     snippet: str
     kind: str  # "function" | "class"
@@ -77,6 +87,17 @@ def _first_lead(notes: list[str]) -> str:
     return ""
 
 
+def _yaml_quote(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").strip()
+    return f'"{escaped}"'
+
+
+def _rel_md_href(from_rel_md: str, to_rel_md: str) -> str:
+    """Compute a clean POSIX relative Markdown link from `from_rel_md` to `to_rel_md`."""
+    from_dir = posixpath.dirname(from_rel_md) or "."
+    return posixpath.relpath(to_rel_md, from_dir)
+
+
 def collect_namespace_docs(
     root_dir: Path | str,
     namespace: str,
@@ -93,7 +114,6 @@ def collect_namespace_docs(
     if not nb_paths:
         raise FileNotFoundError(f"No public notebooks found under {notebooks_dir}/{clean_ns.replace('.', '/')}/")
 
-    # Optional landing page prose from `notebooks/<namespace>/_index.ipynb`
     nb_root = notebooks_root(root, notebooks_dir)
     index_nb_path = nb_root.joinpath(*clean_ns.split("."), "_index.ipynb")
     index_notes: list[str] = []
@@ -148,7 +168,6 @@ def collect_namespace_docs(
                 is_ret = any(parse_return_line(ln) is not None for ln in src.splitlines())
                 is_exp = _cell_is_exported(c)
                 if not any_exported or is_exp or is_in or is_ret:
-                    # Strip leading `#| export` line for cleaner display
                     lines = src.splitlines()
                     if lines and _EXPORT_DIRECTIVE.match(lines[0]):
                         src = "\n".join(lines[1:]).strip()
@@ -159,12 +178,12 @@ def collect_namespace_docs(
 
         cls_name, methods = _extract_class_outline(exported_code)
         is_class = bool(cls_name and (not parsed_in or not parsed_in.params))
-        sub_slug = cname[len(clean_ns) + 1 :] if cname.startswith(clean_ns + ".") else cname
-        slug = re.sub(r"[^A-Za-z0-9_-]+", "__", sub_slug)
+        sub_parts = cname[len(clean_ns) + 1 :].split(".") if cname.startswith(clean_ns + ".") else [cname.split(".")[-1]]
+        rel_md = "/".join(sub_parts) + ".md"
 
         entry = DocEntry(
             call_name=cname,
-            slug=slug,
+            rel_md=rel_md,
             rel_path=rel_path,
             signature=sig,
             snippet=snippet,
@@ -179,7 +198,6 @@ def collect_namespace_docs(
         entries.append(entry)
         by_name[cname] = entry
 
-    # Populate reverse callers graph
     for e in entries:
         for callee in e.callees:
             if callee in by_name:
@@ -260,196 +278,152 @@ def sync_spec_file(
 
 
 # ---------------------------------------------------------------------------
-# Minimal Markdown -> HTML renderer (zero external deps, clean & safe)
+# `fastship` (`ship.fast.ai`) Markdown page + `ship.toml` + `llms.txt` emitter
 # ---------------------------------------------------------------------------
 
 
-def _md_inline(text: str) -> str:
-    esc = html.escape(text)
-    esc = re.sub(r"`([^`]+)`", r"<code>\1</code>", esc)
-    esc = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", esc)
-    esc = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", esc)
-    return esc
-
-
-def _md_to_html(md: str) -> str:
-    out: list[str] = []
-    in_list = False
-    for raw in md.splitlines():
-        s = raw.strip()
-        if not s:
-            if in_list:
-                out.append("</ul>")
-                in_list = False
-            continue
-        m_h = re.match(r"^(#{1,4})\s+(.*)$", s)
-        if m_h:
-            if in_list:
-                out.append("</ul>")
-                in_list = False
-            lvl = len(m_h.group(1))
-            out.append(f"<h{lvl}>{_md_inline(m_h.group(2))}</h{lvl}>")
-        elif s.startswith(("- ", "* ")):
-            if not in_list:
-                out.append("<ul>")
-                in_list = True
-            out.append(f"<li>{_md_inline(s[2:])}</li>")
-        else:
-            if in_list:
-                out.append("</ul>")
-                in_list = False
-            out.append(f"<p>{_md_inline(s)}</p>")
-    if in_list:
-        out.append("</ul>")
-    return "\n".join(out)
-
-
-_DOCS_CSS = """
-:root {
-  --bg: #ffffff; --fg: #1f2937; --muted: #6b7280; --border: #e5e7eb;
-  --sidebar: #f9fafb; --code-bg: #f3f4f6; --accent: #2563eb; --badge-bg: #eff6ff;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #0f172a; --fg: #e2e8f0; --muted: #94a3b8; --border: #1e293b;
-    --sidebar: #111827; --code-bg: #1e293b; --accent: #60a5fa; --badge-bg: #172554;
-  }
-}
-:root[data-theme="dark"] {
-  --bg: #0f172a; --fg: #e2e8f0; --muted: #94a3b8; --border: #1e293b;
-  --sidebar: #111827; --code-bg: #1e293b; --accent: #60a5fa; --badge-bg: #172554;
-}
-* { box-sizing: border-box; }
-body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  background: var(--bg); color: var(--fg); display: flex; min-height: 100vh; line-height: 1.55; }
-nav { width: 250px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border);
-  padding: 20px 14px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
-nav h2 { margin: 0 0 10px; font-size: 16px; }
-nav input { width: 100%; padding: 6px 8px; margin-bottom: 12px; border: 1px solid var(--border);
-  border-radius: 6px; background: var(--bg); color: var(--fg); font-size: 13px; }
-nav a { display: block; padding: 5px 8px; border-radius: 6px; color: var(--fg); text-decoration: none;
-  font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-nav a:hover, nav a.active { background: var(--badge-bg); color: var(--accent); }
-main { flex: 1; max-width: 900px; padding: 28px 36px; }
-.sig-card { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
-  padding: 12px 16px; margin: 14px 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.sig-card code { font-size: 14px; font-weight: 600; background: none; padding: 0; }
-.copy-btn { border: 1px solid var(--border); background: var(--bg); color: var(--fg);
-  border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
-.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px;
-  background: var(--badge-bg); color: var(--accent); text-decoration: none; margin: 2px 4px 2px 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
-  padding: 12px 14px; overflow-x: auto; font-size: 13px; }
-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code-bg);
-  padding: 1px 5px; border-radius: 4px; font-size: 0.92em; }
-pre code { background: none; padding: 0; }
-table { width: 100%; border-collapse: collapse; margin: 14px 0; }
-th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 14px; }
-.muted { color: var(--muted); font-size: 13px; }
-.theme-btn { float: right; border: 1px solid var(--border); background: var(--bg); color: var(--fg);
-  border-radius: 6px; padding: 3px 8px; cursor: pointer; font-size: 12px; }
-""".strip()
-
-
-def _render_html_page(
-    *,
-    title: str,
-    namespace: str,
-    entries: list[DocEntry],
-    active_slug: str,
-    body_html: str,
-    href_prefix: str = "",
-) -> str:
-    nav_links = [
-        f'<a href="{href_prefix}index.html" class="{"active" if active_slug == "index" else ""}">Overview</a>'
+def _render_fastship_entry_md(e: DocEntry, by_name: dict[str, DocEntry], *, order: int = 1) -> str:
+    """Render one sub-notebook as a `fastship`-ready Markdown page with YAML frontmatter & relative cross-links."""
+    leaf = e.call_name.rsplit(".", 1)[-1]
+    fm = [
+        "---",
+        f"title: {_yaml_quote(leaf)}",
+        f"description: {_yaml_quote(e.summary or f'${e.call_name}{e.signature}')}",
+        f"order: {order}",
+        "---",
+        "",
     ]
-    for e in entries:
-        cls = "active" if e.slug == active_slug else ""
-        label = e.call_name[len(namespace) + 1 :] if e.call_name.startswith(namespace + ".") else e.call_name
-        nav_links.append(
-            f'<a href="{href_prefix}{e.slug}.html" class="{cls}" data-q="{html.escape((e.call_name + " " + e.summary).lower())}">${html.escape(label)}</a>'
-        )
-    nav_html = "\n".join(nav_links)
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>{html.escape(title)} — {html.escape(namespace)} docs</title>
-  <style>{_DOCS_CSS}</style>
-</head>
-<body>
-  <nav>
-    <button class="theme-btn" onclick="document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'">Theme</button>
-    <h2><code>${html.escape(namespace)}</code></h2>
-    <input type="search" placeholder="Filter helpers..." oninput="const q=this.value.toLowerCase();document.querySelectorAll('nav a[data-q]').forEach(a=>a.style.display=a.dataset.q.includes(q)?'block':'none')" />
-    {nav_html}
-  </nav>
-  <main>
-    {body_html}
-  </main>
-</body>
-</html>
-"""
-
-
-def _render_entry_body(e: DocEntry, entries_by_name: dict[str, DocEntry], *, href_prefix: str = "") -> str:
-    parts: list[str] = [
-        f"<h1><code>${html.escape(e.call_name)}</code> <span class='muted'>({html.escape(e.kind)})</span></h1>",
-        f"<div class='sig-card'><code>${html.escape(e.call_name)}{html.escape(e.signature)}</code>"
-        f"<button class='copy-btn' onclick=\"navigator.clipboard.writeText({html.escape(repr(e.snippet))});this.textContent='Copied';setTimeout(()=>this.textContent='Copy call',1000)\">Copy call</button></div>",
+    body: list[str] = [
+        f"```python\n${e.call_name}{e.signature}\n```",
+        "",
     ]
     if e.notes:
-        parts.append("\n".join(_md_to_html(n) for n in e.notes))
+        body.extend(e.notes)
+        body.append("")
+    if e.class_methods:
+        body.append("## Methods")
+        body.append("")
+        for m in e.class_methods:
+            body.append(f"- `{m}`")
+        body.append("")
     if e.callees:
-        badges = []
-        for c in e.callees:
-            if c in entries_by_name:
-                badges.append(f"<a class='badge' href='{href_prefix}{entries_by_name[c].slug}.html'>${html.escape(c)}</a>")
-            else:
-                badges.append(f"<span class='badge'>${html.escape(c)}</span>")
-        parts.append(f"<p><strong>Calls:</strong> {' '.join(badges)}</p>")
-    if e.callers:
-        badges = [
-            f"<a class='badge' href='{href_prefix}{entries_by_name[c].slug}.html'>${html.escape(c)}</a>"
-            for c in e.callers
-            if c in entries_by_name
+        links = [
+            f"[`${c}`]({_rel_md_href(e.rel_md, by_name[c].rel_md)})" if c in by_name else f"`${c}`"
+            for c in e.callees
         ]
-        if badges:
-            parts.append(f"<p><strong>Called by:</strong> {' '.join(badges)}</p>")
+        body.append(f"**Calls:** {', '.join(links)}")
+        body.append("")
+    if e.callers:
+        links = [
+            f"[`${c}`]({_rel_md_href(e.rel_md, by_name[c].rel_md)})"
+            for c in e.callers
+            if c in by_name
+        ]
+        if links:
+            body.append(f"**Called by:** {', '.join(links)}")
+            body.append("")
     if e.exported_code:
-        parts.append("<h3>Implementation</h3>")
+        body.append("## Implementation")
+        body.append("")
         for blk in e.exported_code:
-            parts.append(f"<pre><code>{html.escape(blk)}</code></pre>")
+            body.append(f"```python\n{blk}\n```")
+            body.append("")
     if e.example_code:
-        parts.append("<h3>Examples &amp; Checks</h3>")
+        body.append("## Examples & Checks")
+        body.append("")
         for blk in e.example_code:
-            parts.append(f"<pre><code>{html.escape(blk)}</code></pre>")
-    parts.append(f"<p class='muted'>Source: <code>{html.escape(e.rel_path)}</code></p>")
-    return "\n".join(parts)
+            body.append(f"```python\n{blk}\n```")
+            body.append("")
+    body.append(f"*Source: `{e.rel_path}`*")
+    return "\n".join(fm + body).rstrip() + "\n"
 
 
-def _render_index_body(clean_ns: str, entries: list[DocEntry], index_notes: list[str], *, href_prefix: str = "") -> str:
-    parts: list[str] = []
+def _render_fastship_index_md(clean_ns: str, entries: list[DocEntry], index_notes: list[str]) -> str:
+    """Render `index.md` for the root of a `fastship` docs tree."""
+    lead = _first_lead(index_notes) or f"Documentation for `{clean_ns}`."
+    fm = [
+        "---",
+        f"title: {_yaml_quote(clean_ns)}",
+        f"description: {_yaml_quote(lead)}",
+        "---",
+        "",
+    ]
+    body: list[str] = []
     if index_notes:
-        parts.append("\n".join(_md_to_html(n) for n in index_notes))
+        body.extend(index_notes)
+        body.append("")
     else:
-        parts.append(f"<h1><code>${html.escape(clean_ns)}</code> Documentation</h1>")
-        parts.append(f"<p class='muted'>Generated from <code>notebooks/{html.escape(clean_ns.replace('.', '/'))}/</code> by <code>litlib docs</code>.</p>")
-    rows = []
+        body.append(f"# `{clean_ns}`")
+        body.append("")
+        body.append(f"Generated from `notebooks/{clean_ns.replace('.', '/')}/` by `litlib docs`.")
+        body.append("")
+
+    # Group cleanly by first subpackage folder (or top-level)
+    groups: dict[str, list[DocEntry]] = {}
     for e in entries:
-        rows.append(
-            f"<tr><td><a href='{href_prefix}{e.slug}.html'><code>${html.escape(e.call_name)}{html.escape(e.signature)}</code></a></td>"
-            f"<td>{html.escape(e.kind)}</td>"
-            f"<td>{html.escape(e.summary)}</td></tr>"
-        )
-    parts.append(
-        "<h2>Reference</h2>"
-        "<table><thead><tr><th>Callable</th><th>Kind</th><th>Summary</th></tr></thead>"
-        f"<tbody>{''.join(rows)}</tbody></table>"
+        grp = e.rel_md.split("/", 1)[0] if "/" in e.rel_md else ""
+        groups.setdefault(grp, []).append(e)
+
+    body.append("## Reference")
+    body.append("")
+    for grp, items in groups.items():
+        if grp:
+            body.append(f"### [`{grp}`]({grp}/index.md)")
+            body.append("")
+        body.append("| Callable | Kind | Summary |")
+        body.append("|---|---|---|")
+        for e in items:
+            summ = (e.summary or "*(no description)*").replace("|", "\\|")
+            body.append(f"| [`${e.call_name}{e.signature}`]({e.rel_md}) | {e.kind} | {summ} |")
+        body.append("")
+    return "\n".join(fm + body).rstrip() + "\n"
+
+
+def _render_subpkg_index_md(subpkg: str, items: list[DocEntry]) -> str:
+    fm = [
+        "---",
+        f"title: {_yaml_quote(subpkg)}",
+        f"description: {_yaml_quote(f'{subpkg} subpackage reference')}",
+        "---",
+        "",
+        "| Callable | Kind | Summary |",
+        "|---|---|---|",
+    ]
+    for e in items:
+        href = _rel_md_href(f"{subpkg}/index.md", e.rel_md)
+        summ = (e.summary or "*(no description)*").replace("|", "\\|")
+        fm.append(f"| [`${e.call_name}{e.signature}`]({href}) | {e.kind} | {summ} |")
+    return "\n".join(fm).rstrip() + "\n"
+
+
+def _render_llms_txt(clean_ns: str, entries: list[DocEntry], index_notes: list[str]) -> str:
+    """Render an `llmstxt.org` / `fastship`-standard `llms.txt` index."""
+    lead = _first_lead(index_notes) or f"Composable litlib notebook library `{clean_ns}`."
+    lines = [f"# {clean_ns}", "", f"> {lead}", ""]
+    groups: dict[str, list[DocEntry]] = {}
+    for e in entries:
+        grp = e.rel_md.split("/", 1)[0] if "/" in e.rel_md else "Overview"
+        groups.setdefault(grp, []).append(e)
+    for grp, items in groups.items():
+        lines.append(f"## {grp}")
+        lines.append("")
+        for e in items:
+            summ = f": {e.summary}" if e.summary else ""
+            lines.append(f"- [`${e.call_name}{e.signature}`]({e.rel_md}){summ}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _render_ship_toml(clean_ns: str, index_notes: list[str]) -> str:
+    lead = _first_lead(index_notes) or f"Documentation for {clean_ns}"
+    return (
+        f'title = "{clean_ns}"\n'
+        f'description = {_yaml_quote(lead)}\n'
+        'output = "_docs"\n'
+        "toc = true\n"
+        "toc-depth = 3\n"
+        "sidebar = true\n"
     )
-    return "\n".join(parts)
 
 
 def build_docs(
@@ -460,99 +434,91 @@ def build_docs(
     notebooks_dir: str = "notebooks",
     spec_out: Path | str | None = None,
     check_spec: bool = False,
+    build_site: bool = False,
+    site_out: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Generate static GitHub Pages-ready HTML docs (plus optional auto-synced Markdown spec)."""
+    """Generate a plug-and-play `fastship` (`ship.fast.ai`) Markdown docs tree (+ optional `fastship` HTML build & spec sync)."""
     clean_ns, entries, index_notes = collect_namespace_docs(root_dir, namespace, notebooks_dir=notebooks_dir)
     out = Path(out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     by_name = {e.call_name: e for e in entries}
-
     written: list[str] = []
-    # `.nojekyll` ensures GitHub Pages serves cleanly without Jekyll mangling `_`-prefixed paths
-    nojekyll = out / ".nojekyll"
-    nojekyll.write_text("", encoding="utf-8")
-    written.append(".nojekyll")
 
-    idx_html = _render_html_page(
-        title="Overview",
-        namespace=clean_ns,
-        entries=entries,
-        active_slug="index",
-        body_html=_render_index_body(clean_ns, entries, index_notes),
-    )
-    (out / "index.html").write_text(idx_html, encoding="utf-8", newline="\n")
-    written.append("index.html")
+    # 1. `ship.toml` (only if not clobbering an existing customized `ship.toml`)
+    ship_toml = out / "ship.toml"
+    if not ship_toml.exists():
+        ship_toml.write_text(_render_ship_toml(clean_ns, index_notes), encoding="utf-8", newline="\n")
+        written.append("ship.toml")
 
+    # 2. Root `index.md` & `llms.txt`
+    (out / "index.md").write_text(_render_fastship_index_md(clean_ns, entries, index_notes), encoding="utf-8", newline="\n")
+    written.append("index.md")
+    (out / "llms.txt").write_text(_render_llms_txt(clean_ns, entries, index_notes), encoding="utf-8", newline="\n")
+    written.append("llms.txt")
+
+    # 3. Subpackage folder `index.md` files (so `fastship` builds clean nested sidebar sections)
+    subpkgs: dict[str, list[DocEntry]] = {}
     for e in entries:
-        page_html = _render_html_page(
-            title=f"${e.call_name}",
-            namespace=clean_ns,
-            entries=entries,
-            active_slug=e.slug,
-            body_html=_render_entry_body(e, by_name),
-        )
-        fname = f"{e.slug}.html"
-        (out / fname).write_text(page_html, encoding="utf-8", newline="\n")
-        written.append(fname)
+        if "/" in e.rel_md:
+            grp = e.rel_md.split("/", 1)[0]
+            subpkgs.setdefault(grp, []).append(e)
+    for grp, items in sorted(subpkgs.items()):
+        sub_idx = out / grp / "index.md"
+        sub_idx.parent.mkdir(parents=True, exist_ok=True)
+        sub_idx.write_text(_render_subpkg_index_md(grp, items), encoding="utf-8", newline="\n")
+        written.append(f"{grp}/index.md")
 
-    # Also write a standalone `SPEC.md` inside `out_dir` (and optionally sync `spec_out`)
-    spec_md = render_namespace_spec(root_dir, clean_ns, notebooks_dir=notebooks_dir)
-    (out / "SPEC.md").write_text(f"# `{clean_ns}` Spec\n\n{spec_md}", encoding="utf-8", newline="\n")
-    written.append("SPEC.md")
+    # 4. Individual Markdown pages with YAML frontmatter + relative cross-links
+    for idx_i, e in enumerate(entries, 1):
+        md_path = out / e.rel_md
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(_render_fastship_entry_md(e, by_name, order=idx_i), encoding="utf-8", newline="\n")
+        written.append(e.rel_md)
 
+    # 5. Optional auto-synced agent spec file (`LITLIB_SPEC.md`)
     spec_res: dict[str, Any] | None = None
     if spec_out is not None:
         spec_res = sync_spec_file(root_dir, clean_ns, spec_out, notebooks_dir=notebooks_dir, check=check_spec)
 
+    # 6. Optional plug-and-play `fastship` static HTML site build (when `fastship` is installed)
+    fastship_site_dir: str | None = None
+    fastship_missing = False
+    if build_site:
+        try:
+            from fastship.site import Site  # type: ignore[import-not-found]
+        except ImportError:
+            fastship_missing = True
+        else:
+            target_html = Path(site_out).resolve() if site_out else (out / "_docs")
+            Site.from_dir(out).build(out=target_html)
+            fastship_site_dir = str(target_html)
+
     return {
         "namespace": clean_ns,
         "out_dir": str(out),
-        "pages": len(entries) + 1,
+        "pages": len(entries) + 1 + len(subpkgs),
         "written": written,
         "spec": spec_res,
+        "fastship_site_dir": fastship_site_dir,
+        "fastship_missing": fastship_missing,
     }
 
 
 class DocsPreview:
-    """Self-contained interactive HTML docs viewer rendered directly inside a SolveIt cell output."""
+    """Clean native-Markdown documentation view for SolveIt cells (mirrors `fastship` `llms.txt` / page output)."""
 
-    def __init__(self, namespace: str, entries: list[DocEntry], index_notes: list[str]) -> None:
-        self.namespace = namespace
-        self.entries = entries
-        self.index_notes = index_notes
+    def __init__(self, markdown_text: str, *, title: str = "") -> None:
+        self.markdown = markdown_text
+        self.title = title
 
-    def _repr_html_(self) -> str:
-        by_name = {e.call_name: e for e in self.entries}
-        uid = re.sub(r"[^A-Za-z0-9]", "", self.namespace) or "ns"
-        tabs = ['<button class="lt-tab active" data-t="overview">Overview</button>']
-        panels = [
-            f'<div class="lt-panel active" data-p="overview">{_render_index_body(self.namespace, self.entries, self.index_notes, href_prefix="#")}</div>'
-        ]
-        for e in self.entries:
-            lbl = e.call_name[len(self.namespace) + 1 :] if e.call_name.startswith(self.namespace + ".") else e.call_name
-            tabs.append(f'<button class="lt-tab" data-t="{html.escape(e.slug)}">${html.escape(lbl)}</button>')
-            panels.append(
-                f'<div class="lt-panel" data-p="{html.escape(e.slug)}" style="display:none">{_render_entry_body(e, by_name, href_prefix="#")}</div>'
-            )
-        return (
-            f'<div id="lt-docs-{uid}" style="border:1px solid #d1d5db;border-radius:8px;overflow:hidden;font-family:system-ui,sans-serif;">'
-            f'<div style="display:flex;flex-wrap:wrap;gap:4px;padding:8px 10px;background:#f8fafc;border-bottom:1px solid #e5e7eb;">'
-            f'{"".join(tabs)}</div>'
-            f'<div style="padding:14px 16px;max-height:460px;overflow-y:auto;">{"".join(panels)}</div>'
-            f'<style>#lt-docs-{uid} .lt-tab{{border:1px solid #d1d5db;background:#fff;border-radius:5px;padding:3px 9px;cursor:pointer;font-size:12px;font-family:ui-monospace,monospace;}}'
-            f'#lt-docs-{uid} .lt-tab.active{{background:#eff6ff;color:#2563eb;border-color:#93c5fd;}}'
-            f'#lt-docs-{uid} pre{{background:#f3f4f6;padding:8px 10px;border-radius:6px;overflow-x:auto;font-size:12px;}}'
-            f'#lt-docs-{uid} table{{width:100%;border-collapse:collapse;font-size:13px;}}'
-            f'#lt-docs-{uid} th,#lt-docs-{uid} td{{text-align:left;padding:6px 8px;border-bottom:1px solid #e5e7eb;}}</style>'
-            f'<script>(()=>{{const root=document.getElementById("lt-docs-{uid}");if(!root)return;'
-            f'root.querySelectorAll(".lt-tab").forEach(b=>b.onclick=()=>{{'
-            f'root.querySelectorAll(".lt-tab").forEach(x=>x.classList.remove("active"));b.classList.add("active");'
-            f'const t=b.dataset.t;root.querySelectorAll(".lt-panel").forEach(p=>p.style.display=p.dataset.p===t?"block":"none");'
-            f'}});}})();</script></div>'
-        )
+    def _repr_markdown_(self) -> str:
+        return self.markdown
+
+    def __str__(self) -> str:
+        return self.markdown
 
     def __repr__(self) -> str:
-        return f"<DocsPreview ${self.namespace} ({len(self.entries)} helpers)>"
+        return f"<DocsPreview {self.title or 'docs'}>"
 
 
 def preview_docs(
@@ -560,55 +526,27 @@ def preview_docs(
     namespace: str,
     *,
     notebooks_dir: str = "notebooks",
+    item: str | None = None,
 ) -> DocsPreview:
-    """Return an inline HTML `DocsPreview` widget for live browsing right inside a SolveIt cell."""
+    """Render clean native-Markdown docs for `namespace` (or a specific helper `item`) right inside SolveIt."""
     clean_ns, entries, index_notes = collect_namespace_docs(root_dir, namespace, notebooks_dir=notebooks_dir)
-    return DocsPreview(clean_ns, entries, index_notes)
+    by_name = {e.call_name: e for e in entries}
+    if item:
+        q = item.strip().lstrip("$!")
+        target = by_name.get(q) or by_name.get(f"{clean_ns}.{q}")
+        if target is None:
+            raise FileNotFoundError(f"Helper `{item}` not found under `${clean_ns}`.")
+        md = _render_fastship_entry_md(target, by_name)
+        # Strip YAML frontmatter for clean SolveIt Markdown cell rendering
+        md_body = re.sub(r"^---\n.*?\n---\n+", "", md, count=1, flags=re.DOTALL)
+        return DocsPreview(f"# `${target.call_name}`\n\n{md_body}", title=f"${target.call_name}")
 
-
-def create_fasthtml_app(
-    root_dir: Path | str,
-    namespace: str,
-    *,
-    notebooks_dir: str = "notebooks",
-) -> Any:
-    """Create a live FastHTML app serving `notebooks/<namespace>/` docs dynamically (requires `python-fasthtml`)."""
-    try:
-        from fasthtml.common import FastHTML, NotStr  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise ImportError("Live FastHTML docs preview requires `python-fasthtml` (install or use `preview_docs`).") from exc
-
-    app = FastHTML()
-
-    @app.get("/")
-    @app.get("/index.html")
-    def _index() -> Any:
-        clean_ns, entries, index_notes = collect_namespace_docs(root_dir, namespace, notebooks_dir=notebooks_dir)
-        return NotStr(
-            _render_html_page(
-                title="Overview",
-                namespace=clean_ns,
-                entries=entries,
-                active_slug="index",
-                body_html=_render_index_body(clean_ns, entries, index_notes),
-            )
-        )
-
-    @app.get("/{slug}.html")
-    def _page(slug: str) -> Any:
-        clean_ns, entries, _ = collect_namespace_docs(root_dir, namespace, notebooks_dir=notebooks_dir)
-        by_name = {e.call_name: e for e in entries}
-        match = next((e for e in entries if e.slug == slug), None)
-        if match is None:
-            return NotStr(f"<h1>404</h1><p>Helper <code>{html.escape(slug)}</code> not found.</p>")
-        return NotStr(
-            _render_html_page(
-                title=f"${match.call_name}",
-                namespace=clean_ns,
-                entries=entries,
-                active_slug=match.slug,
-                body_html=_render_entry_body(match, by_name),
-            )
-        )
-
-    return app
+    md = _render_fastship_index_md(clean_ns, entries, index_notes)
+    md_body = re.sub(r"^---\n.*?\n---\n+", "", md, count=1, flags=re.DOTALL)
+    md_body += (
+        "\n---\n"
+        f"*Tip: Inspect one helper with `$_litlib.docs({clean_ns!r}, item='...')`, "
+        f"or build full `ship.fast.ai`-style HTML docs with `$_litlib.docs({clean_ns!r}, out_dir='./ship', build=True)` "
+        "(`pip install fastship && cd ship && ship-preview`).*\n"
+    )
+    return DocsPreview(md_body, title=f"${clean_ns}")

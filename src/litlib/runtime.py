@@ -862,7 +862,7 @@ class LitlibRuntime:
         "archive": ("(patterns: list[str] | str, restore: bool = False, dry_run: bool = False, force: bool = False)", "Archive matching notebooks into notebooks/_archive/ (or restore=True to bring back)."),
         "clean": ("(paths: list[str] | None = None)", "Strip volatile outputs/metadata from notebooks while preserving SolveIt & litlib metadata."),
         "export": ("(namespace: str, out_dir: str, force: bool = False, dry_run: bool = False)", "Export notebooks/<namespace>/ into a standalone zero-litlib Python package."),
-        "docs": ("(namespace: str, out_dir: str | None = None, spec_out: str | None = None, check: bool = False)", "Preview live HTML docs in SolveIt, build GitHub Pages HTML, or sync/check Markdown spec."),
+        "docs": ("(namespace: str, out_dir: str | None = None, spec_out: str | None = None, check: bool = False, item: str | None = None, build: bool = False)", "Render clean Markdown docs in SolveIt, emit fastship (ship.fast.ai) docs + llms.txt, or sync/check spec."),
         "publish": ("(namespace: str, out_dir: str, with_docs: bool = True, pypi: bool = False, run_tests: bool = False, create_repo: str | None = None, force: bool = False, dry_run: bool = False)", "Export package + build docs + optional pytest gate + CI/PyPI/Pages workflows + GitHub repo."),
     }
 
@@ -920,6 +920,8 @@ class LitlibRuntime:
             out_dir = args[1] if len(args) > 1 else kwargs.pop("out_dir", None)
             spec_out = args[2] if len(args) > 2 else kwargs.pop("spec_out", None)
             check = bool(args[3] if len(args) > 3 else kwargs.pop("check", False))
+            item = kwargs.pop("item", None)
+            build_site = bool(kwargs.pop("build", False))
             if out_dir is not None:
                 return build_docs(
                     self.root_dir,
@@ -928,12 +930,13 @@ class LitlibRuntime:
                     notebooks_dir=self.config.notebooks_dir,
                     spec_out=spec_out,
                     check_spec=check,
+                    build_site=build_site,
                 )
             if spec_out is not None:
                 return sync_spec_file(
                     self.root_dir, ns, spec_out, notebooks_dir=self.config.notebooks_dir, check=check
                 )
-            return preview_docs(self.root_dir, ns, notebooks_dir=self.config.notebooks_dir)
+            return preview_docs(self.root_dir, ns, notebooks_dir=self.config.notebooks_dir, item=item)
         if cmd == "publish":
             return publish_namespace(self.root_dir, *args, notebooks_dir=self.config.notebooks_dir, **kwargs)
         if cmd in ("extract", "mv"):

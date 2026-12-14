@@ -395,14 +395,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_docs = sub.add_parser(
         "docs",
-        help="Generate GitHub Pages HTML docs and/or auto-synced agent Markdown spec from notebooks/<namespace>/",
+        help="Generate fastship (ship.fast.ai) Markdown docs + llms.txt and/or auto-synced agent spec",
     )
     p_docs.add_argument("namespace", help="Namespace under notebooks/ (e.g. toy or litlib)")
-    p_docs.add_argument("--out", default=None, help="Output directory for static GitHub Pages HTML docs")
+    p_docs.add_argument("--out", default=None, help="Output directory for fastship Markdown docs tree (e.g. ./ship)")
     p_docs.add_argument("--spec", default=None, help="Path to auto-synced Markdown spec file (e.g. LITLIB_SPEC.md)")
     p_docs.add_argument("--check", action="store_true", help="Exit non-zero if --spec file is out of sync")
-    p_docs.add_argument("--serve", action="store_true", help="Serve generated --out HTML docs locally over HTTP")
-    p_docs.add_argument("--port", type=int, default=8765, help="Port for --serve (default: 8765)")
+    p_docs.add_argument("--build", action="store_true", help="Also build HTML site via fastship (requires `pip install fastship`)")
+    p_docs.add_argument("--preview", action="store_true", help="Run `ship-preview` in --out (requires `pip install fastship`)")
     p_docs.add_argument("--dir", default=".", help="Workspace directory")
 
     p_pub = sub.add_parser(
@@ -590,23 +590,21 @@ def main(argv: list[str] | None = None) -> int:
                 notebooks_dir=cfg.notebooks_dir,
                 spec_out=args.spec,
                 check_spec=bool(args.check),
+                build_site=bool(args.build),
             )
-            print(f"Built {res['pages']} doc page(s) for `{res['namespace']}` -> {res['out_dir']}")
+            print(f"Wrote {res['pages']} fastship Markdown page(s) + llms.txt for `{res['namespace']}` -> {res['out_dir']}")
+            if res["fastship_site_dir"]:
+                print(f"  Built fastship HTML site -> {res['fastship_site_dir']}")
+            elif res["fastship_missing"]:
+                print("  fastship not installed; run `pip install fastship` then `ship-docs` / `ship-preview` in that folder.")
             if res["spec"] is not None:
                 spec_in_sync = bool(res["spec"]["in_sync"])
                 status = "in sync" if spec_in_sync else ("DRIFTED" if args.check else "updated")
                 print(f"  Spec {res['spec']['spec_path']}: {status}")
-            if args.serve:
-                import functools
-                import http.server
+            if args.preview:
+                import subprocess
 
-                handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(Path(args.out).resolve()))
-                with http.server.ThreadingHTTPServer(("127.0.0.1", int(args.port)), handler) as srv:
-                    print(f"Serving docs at http://127.0.0.1:{args.port}/ (Ctrl+C to stop)")
-                    try:
-                        srv.serve_forever()
-                    except KeyboardInterrupt:
-                        pass
+                subprocess.run(["ship-preview"], cwd=str(Path(args.out).resolve()), check=False)
         elif args.spec:
             sres = sync_spec_file(
                 root,

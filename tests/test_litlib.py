@@ -2431,7 +2431,7 @@ def test_export_pure_dollar_package_and_safe_overwrite(tmp_path: Path) -> None:
 
 
 def test_docs_spec_sync_html_and_preview(tmp_path: Path) -> None:
-    """`litlib docs` builds GitHub Pages HTML, auto-syncs/checks managed Markdown specs, and renders SolveIt preview."""
+    """`litlib docs` emits plug-and-play `fastship` Markdown + `ship.toml` + `llms.txt`, auto-syncs specs, and renders Markdown preview."""
     from litlib.docs import SPEC_END_MARKER, SPEC_START_MARKER, build_docs, preview_docs, sync_spec_file
 
     write_notebook(
@@ -2461,7 +2461,7 @@ def test_docs_spec_sync_html_and_preview(tmp_path: Path) -> None:
         tmp_path / "notebooks" / "toy" / "double.ipynb",
     )
 
-    docs_out = tmp_path / "docs"
+    docs_out = tmp_path / "ship"
     spec_file = tmp_path / "TOY_SPEC.md"
     spec_file.write_text(
         f"# Custom Intro\nKeep me!\n\n{SPEC_START_MARKER}\nold\n{SPEC_END_MARKER}\n\n## Footer\nKeep footer!\n",
@@ -2470,14 +2470,16 @@ def test_docs_spec_sync_html_and_preview(tmp_path: Path) -> None:
 
     # `--check` fails before sync
     assert cli_main(["docs", "toy", "--spec", str(spec_file), "--check", "--dir", str(tmp_path)]) == 1
-    # Sync updates ONLY the managed block while preserving custom intro & footer
+    # Sync updates ONLY the managed block while emitting `fastship` Markdown tree + `ship.toml` + `llms.txt`
     res = build_docs(tmp_path, "toy", docs_out, spec_out=spec_file)
     assert res["pages"] == 3  # index + scale + double
-    assert (docs_out / ".nojekyll").is_file()
-    assert "Toy Library" in (docs_out / "index.html").read_text(encoding="utf-8")
-    scale_html = (docs_out / "scale.html").read_text(encoding="utf-8")
-    assert "Called by:" in scale_html and "$toy.double" in scale_html
-    assert "Examples &amp; Checks" in scale_html
+    assert (docs_out / "ship.toml").is_file()
+    assert 'title = "toy"' in (docs_out / "ship.toml").read_text(encoding="utf-8")
+    assert "Toy Library" in (docs_out / "index.md").read_text(encoding="utf-8")
+    assert "[`$toy.scale" in (docs_out / "llms.txt").read_text(encoding="utf-8")
+    scale_md = (docs_out / "scale.md").read_text(encoding="utf-8")
+    assert "**Called by:** [`$toy.double`](double.md)" in scale_md
+    assert "## Examples & Checks" in scale_md
 
     spec_txt = spec_file.read_text(encoding="utf-8")
     assert "Keep me!" in spec_txt and "Keep footer!" in spec_txt and "$toy.scale" in spec_txt
@@ -2485,10 +2487,11 @@ def test_docs_spec_sync_html_and_preview(tmp_path: Path) -> None:
     assert sync_spec_file(tmp_path, "toy", spec_file, check=True)["in_sync"] is True
     assert cli_main(["docs", "toy", "--spec", str(spec_file), "--check", "--dir", str(tmp_path)]) == 0
 
-    # SolveIt inline HTML preview renders self-contained tabbed viewer
+    # SolveIt native-Markdown preview renders overview and single-helper pages cleanly
     prev = preview_docs(tmp_path, "toy")
-    prev_html = prev._repr_html_()
-    assert "lt-docs-toy" in prev_html and "$scale" in prev_html and "$double" in prev_html
+    assert "Toy Library" in prev._repr_markdown_() and "$toy.scale" in prev._repr_markdown_()
+    prev_item = preview_docs(tmp_path, "toy", item="scale")
+    assert "# `$toy.scale`" in prev_item._repr_markdown_() and "## Implementation" in prev_item._repr_markdown_()
 
 
 def test_publish_and_builtin_litlib_commands(tmp_path: Path) -> None:
@@ -2519,14 +2522,16 @@ def test_publish_and_builtin_litlib_commands(tmp_path: Path) -> None:
     pub_res = ip.run_cell(f'$_litlib.publish("calc", {str(pub_out)!r}, pypi=True)')
     assert pub_res["package"] == "calc"
     assert (pub_out / "src" / "calc" / "add.py").is_file()
-    assert (pub_out / "docs" / "index.html").is_file()
+    assert (pub_out / "ship" / "index.md").is_file()
+    assert (pub_out / "ship" / "ship.toml").is_file()
+    assert (pub_out / "ship" / "llms.txt").is_file()
     assert (pub_out / ".github" / "workflows" / "publish.yml").is_file()
     assert (pub_out / ".github" / "workflows" / "pages.yml").is_file()
     assert pub_res["pypi_pending_publisher"]["workflow_name"] == "publish.yml"
 
-    # `$_litlib.docs("calc")` with no out_dir returns live SolveIt `DocsPreview`!
+    # `$_litlib.docs("calc")` with no out_dir returns clean native-Markdown `DocsPreview`!
     prev = ip.run_cell('$_litlib.docs("calc")')
-    assert "lt-docs-calc" in prev._repr_html_()
+    assert "$calc.add" in prev._repr_markdown_()
 
     # CLI `litlib publish --dry-run` works cleanly
     assert cli_main(["publish", "calc", "--out", str(tmp_path / "dry_pub"), "--pypi", "--dry-run", "--dir", str(tmp_path)]) == 0
@@ -2571,8 +2576,8 @@ def test_selfhost_fixed_point_and_spec_sync(tmp_path: Path) -> None:
     for rel in s1_files:
         assert (stage1 / "src" / rel).read_bytes() == (stage2 / "src" / rel).read_bytes(), f"Stage-1 != Stage-2 on {rel}"
 
-    # 3. Stage-1 also builds GitHub Pages HTML docs for `notebooks/litlib/` cleanly!
-    docs_out = tmp_path / "docs"
+    # 3. Stage-1 also builds `fastship` Markdown docs + `llms.txt` for `notebooks/litlib/` cleanly!
+    docs_out = tmp_path / "ship"
     subprocess.run(
         [sys.executable, "-m", "litlib.cli", "docs", "litlib", "--out", str(docs_out), "--dir", str(repo_root)],
         env=env,
@@ -2580,8 +2585,9 @@ def test_selfhost_fixed_point_and_spec_sync(tmp_path: Path) -> None:
         text=True,
         check=True,
     )
-    assert (docs_out / ".nojekyll").is_file()
-    assert "Self-Hosted Literate Architecture" in (docs_out / "index.html").read_text(encoding="utf-8")
+    assert (docs_out / "ship.toml").is_file()
+    assert (docs_out / "llms.txt").is_file()
+    assert "Self-Hosted Literate Architecture" in (docs_out / "index.md").read_text(encoding="utf-8")
 
 
 

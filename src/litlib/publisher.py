@@ -59,7 +59,7 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
 """
 
-_PAGES_WORKFLOW = """name: Deploy Docs to GitHub Pages
+_PAGES_WORKFLOW = """name: Deploy Docs to GitHub Pages (fastship)
 
 on:
   push:
@@ -79,10 +79,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install fastship
+      - run: cd ship && ship-docs
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: docs
+          path: ship/_docs
       - id: deployment
         uses: actions/deploy-pages@v4
 """
@@ -127,13 +132,13 @@ def publish_namespace(
     )
     pkg_name = export_res["package"]
 
-    # 2. Build static GitHub Pages docs + auto-synced spec
+    # 2. Build `fastship`-ready Markdown docs tree (`<out>/ship/`) + `llms.txt`
     docs_res: dict[str, Any] | None = None
     if with_docs and not dry_run:
         docs_res = build_docs(
             root,
             namespace,
-            out / "docs",
+            out / "ship",
             notebooks_dir=notebooks_dir,
         )
 
