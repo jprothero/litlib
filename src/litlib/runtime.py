@@ -2296,6 +2296,69 @@ class LitlibRuntime:
         else:
             await fn()
 
+    @staticmethod
+    def _extract_top_level_bound_names(source: str) -> set[str]:
+        """Return top-level variable/function/class/import names bound by a promoted code cell."""
+        if not source.strip():
+            return set()
+        cleaned_lines = [ln for ln in source.splitlines() if not ln.lstrip().startswith(("%", "!"))]
+        try:
+            py_src = transform_source("\n".join(cleaned_lines))
+            tree = ast.parse(py_src)
+        except SyntaxError:
+            return set()
+
+        names: set[str] = set()
+
+        def _collect_target(t: ast.AST) -> None:
+            if isinstance(t, ast.Name):
+                names.add(t.id)
+            elif isinstance(t, (ast.Tuple, ast.List)):
+                for elt in t.elts:
+                    _collect_target(elt)
+            elif isinstance(t, ast.Starred):
+                _collect_target(t.value)
+
+        def _walk_stmts(stmts: list[ast.stmt]) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, ast.Assign):
+                    for t in stmt.targets:
+                        _collect_target(t)
+                elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)):
+                    _collect_target(stmt.target)
+                elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    names.add(stmt.name)
+                elif isinstance(stmt, ast.Import):
+                    for alias in stmt.names:
+                        names.add(alias.asname or alias.name.split(".")[0])
+                elif isinstance(stmt, ast.ImportFrom):
+                    for alias in stmt.names:
+                        if alias.name != "*":
+                            names.add(alias.asname or alias.name)
+                elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                    _collect_target(stmt.target)
+                    _walk_stmts(stmt.body)
+                    _walk_stmts(stmt.orelse)
+                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                    for item in stmt.items:
+                        if item.optional_vars is not None:
+                            _collect_target(item.optional_vars)
+                    _walk_stmts(stmt.body)
+                elif isinstance(stmt, (ast.If, ast.While)):
+                    _walk_stmts(stmt.body)
+                    _walk_stmts(stmt.orelse)
+                elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                    _walk_stmts(stmt.body)
+                    for h in stmt.handlers:
+                        if h.name:
+                            names.add(h.name)
+                        _walk_stmts(h.body)
+                    _walk_stmts(stmt.orelse)
+                    _walk_stmts(stmt.finalbody)
+
+        _walk_stmts(tree.body)
+        return names
+
     async def aemit(
         self,
         value: Any,
@@ -2328,6 +2391,7 @@ class LitlibRuntime:
                 eff_value = _LitlibAnswer(ai_reply, cached=False, cache_key=frame.ai_cache_key)
 
             promoted_ids: set[str] = set()
+            promoted_names: set[str] = set()
             for m in to_save:
                 mid = str(m.get("id") or "")
                 if not mid:
@@ -2344,6 +2408,8 @@ class LitlibRuntime:
                             break
                 if is_marked:
                     promoted_ids.add(mid)
+                    if mtype == "code":
+                        promoted_names.update(self._extract_top_level_bound_names(src))
 
             if to_save:
                 nb = messages_to_notebook(to_save)
@@ -2373,8 +2439,18 @@ class LitlibRuntime:
                 write_notebook(nb, frame.nb_path)
                 self._prune_ai_scratch_cache()
 
+            promoted_bindings: dict[str, Any] = {}
+            if self.ip is not None and promoted_names:
+                for k in promoted_names:
+                    if k in self.ip.user_ns and k not in self._baseline_keys and not _is_ipython_internal_key(k):
+                        promoted_bindings[k] = self.ip.user_ns[k]
+
             self._frame_stack.pop()
             self._pop_strict_ns(frame, return_value=eff_value, bind_return=True)
+            if self.ip is not None and promoted_bindings:
+                self.ip.user_ns.update(promoted_bindings)
+                if frame.assign_target:
+                    self.ip.user_ns[frame.assign_target] = eff_value
             self._save_checkpoint()
 
             async def _cleanup_ai_ui() -> None:

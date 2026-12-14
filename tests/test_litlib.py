@@ -2288,14 +2288,22 @@ def test_ai_scratchpad_prompt_and_caching(tmp_path: Path) -> None:
     ip.run_cell('val = $?!"summarize xs"')
     assert len(rt._frame_stack) == 1
     prompt_m2 = next(m for m in dh.msgs if m.get("msg_type") == "prompt")
-    m_tmp = dh.add_msg("# scratch check\nlen(xs)", msg_type="code", msgid=prompt_m2["id"], position="after", exported=0)
+    m_tmp = dh.add_msg("# scratch check\nscratch_only = 999\nxs = ['rebound_in_scratch']", msg_type="code", msgid=prompt_m2["id"], position="after", exported=0)
     m_prom_note = dh.add_msg("Summary note promoted to main dialog.", msg_type="note", msgid=m_tmp, position="after", exported=1)
-    m_prom_code = dh.add_msg("#| export\ntotal = sum(xs)", msg_type="code", msgid=m_prom_note, position="after", exported=0)
+    m_prom_code = dh.add_msg("#| export\ntotal = sum(xs)\ndef doubled_total():\n    return total * 2", msg_type="code", msgid=m_prom_note, position="after", exported=0)
+    # Run the exported cell first (seeing parent `xs`), then the unexported scratch cell (which creates `scratch_only` & rebinds `xs`)
+    ip.run_cell("#| export\ntotal = sum(xs)\ndef doubled_total():\n    return total * 2")
+    ip.run_cell("scratch_only = 999\nxs = ['rebound_in_scratch']")
     ret_m2 = next(m for m in dh.msgs if m["content"].strip() == "%return")
     dh.update_msg(ret_m2["id"], content="%return {'count': 3, 'sum': 6}")
     dh.current_id = ret_m2["id"]
     assert ip.run_cell("%return {'count': 3, 'sum': 6}") == {"count": 3, "sum": 6}
     assert ip.user_ns["val"] == {"count": 3, "sum": 6}
+    # Exported bindings (`total`, `doubled_total`) carry forward into main RAM; unexported vars/rebindings stay contained!
+    assert ip.user_ns["total"] == 6
+    assert ip.user_ns["doubled_total"]() == 12
+    assert "scratch_only" not in ip.user_ns
+    assert ip.user_ns["xs"] == [1, 2, 3]
     remaining_ids = {m["id"] for m in dh.msgs}
     assert m_prom_note in remaining_ids and m_prom_code in remaining_ids
     assert m_tmp not in remaining_ids and prompt_m2["id"] not in remaining_ids
