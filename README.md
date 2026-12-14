@@ -91,9 +91,9 @@ Read the full **`fastship`-built documentation** at **[jprothero.github.io/litli
 
 ### CLI
 - `litlib init [--no-autoreload] [--verbose]` — create `notebooks/`, `.litlib.toml`, `.gitignore` entries, and merge 2 tagged cells into `CRAFT.ipynb` (`--force-craft` to reset, `--remove-craft` to remove)
-- `litlib export <namespace> --out <dir> [--force] [--dry-run]` — export pure-`$` functions, hoisted classes, and `SimpleNamespace` bundles into a standalone zero-`litlib` Python package
+- `litlib export <namespace> [--out <dir>] [--force] [--dry-run]` — export pure-`$` functions, hoisted classes, and `SimpleNamespace` bundles into a standalone zero-`litlib` Python package (defaults to workspace root)
 - `litlib docs [namespace] [--out ./ship] [--build] [--preview] [--spec SPEC.md] [--check]` — generate `fastship` Markdown/HTML docs + `llms.txt` and auto-synced agent specs
-- `litlib publish <namespace> --out <dir> [--pypi] [--test] [--create-repo owner/repo]` — export + docs + pytest gate + GitHub Actions CI / PyPI / Pages workflows
+- `litlib publish <namespace> [--out <dir>] [--pypi] [--test] [--create-repo owner/repo]` — export + docs + pytest gate + GitHub Actions CI / PyPI / Pages workflows (defaults to workspace root)
 - `litlib mv <src> <dst> [--dry-run] [--force]` — move/rename notebooks or folders, token-safely rewriting `$` callers & `$prefix."query"` searches
 - `litlib archive <patterns...> [--restore] [--dry-run] [--force]` — move notebooks to `notebooks/_archive/` with live-caller warnings (`_`-prefixed paths stay private/unindexed)
 - `litlib search "<query>" [--prefix stats]` · `litlib index [--force]` · `litlib clean [paths...]`

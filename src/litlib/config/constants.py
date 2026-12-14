@@ -12,6 +12,6 @@ OnReturnAction = Literal["delete", "collapse"]
 
 CONFIG_FILENAME = ".litlib.toml"
 
-PACKAGE_VERSION = "0.2.0"
+PACKAGE_VERSION = "0.2.1"
 
 __all__ = ['InputsStyle', 'OnReturnAction', 'CONFIG_FILENAME', 'PACKAGE_VERSION']

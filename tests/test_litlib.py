@@ -2837,6 +2837,11 @@ def test_builtin_paths_resolve_from_workspace_root(tmp_path: Path, monkeypatch: 
     clean_res = rt.call("_litlib.clean", "notebooks/toy/double.ipynb")
     assert clean_res == {"cleaned": 1, "total": 1}
 
+    # 6. CLI `litlib export` and `litlib publish` default `--out` to workspace root (`--dir`)
+    assert cli_main(["export", "toy", "--dir", str(tmp_path)]) == 0
+    assert (tmp_path / "src" / "toy" / "double.py").is_file()
+    assert cli_main(["publish", "toy", "--no-docs", "--dir", str(tmp_path)]) == 0
+
 
 
 

@@ -77,7 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Export notebooks/<namespace>/ into a standalone zero-litlib Python package",
     )
     p_exp.add_argument("namespace", help="Namespace under notebooks/ (e.g. toy or litlib)")
-    p_exp.add_argument("--out", required=True, help="Target output directory (writes src/<pkg>/*.py)")
+    p_exp.add_argument("--out", default=None, help="Target output directory (default: workspace root; writes src/<pkg>/*.py)")
     p_exp.add_argument("--force", action="store_true", help="Overwrite even non-auto-exported .py files")
     p_exp.add_argument("-n", "--dry-run", action="store_true", help="Preview files without writing")
     p_exp.add_argument("--no-pyproject", action="store_true", help="Do not scaffold a minimal pyproject.toml")
@@ -105,7 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Export package + build docs + optional pytest gate + CI/PyPI/Pages workflows + GitHub repo",
     )
     p_pub.add_argument("namespace", help="Namespace under notebooks/ (e.g. toy or litlib)")
-    p_pub.add_argument("--out", required=True, help="Target output directory")
+    p_pub.add_argument("--out", default=None, help="Target output directory (default: workspace root)")
     p_pub.add_argument("--no-docs", action="store_true", help="Skip generating static docs under <out>/docs/")
     p_pub.add_argument("--pypi", action="store_true", help="Scaffold CI + PyPI OIDC Trusted Publishing + Pages workflows")
     p_pub.add_argument("--test", action="store_true", help="Run pytest gate against exported src/")
@@ -255,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
         res = export_namespace(
             root,
             args.namespace,
-            args.out,
+            args.out or root,
             notebooks_dir=cfg.notebooks_dir,
             force=bool(args.force),
             dry_run=bool(args.dry_run),
@@ -322,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         res = publish_namespace(
             root,
             args.namespace,
-            args.out,
+            args.out or root,
             notebooks_dir=cfg.notebooks_dir,
             with_docs=not bool(args.no_docs),
             pypi=bool(args.pypi),
