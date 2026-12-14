@@ -2438,7 +2438,9 @@ def test_export_pure_dollar_package_and_safe_overwrite(tmp_path: Path) -> None:
     assert not stale_auto.exists()
 
 
-def test_docs_spec_sync_html_and_preview(tmp_path: Path) -> None:
+def test_docs_spec_sync_html_and_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     """`litlib docs` emits plug-and-play `fastship` Markdown + `ship.toml` + `llms.txt`, auto-syncs specs, and renders Markdown preview."""
     from litlib.docs import SPEC_END_MARKER, SPEC_START_MARKER, build_docs, preview_docs, sync_spec_file
 
@@ -2501,6 +2503,29 @@ def test_docs_spec_sync_html_and_preview(tmp_path: Path) -> None:
     prev_item = preview_docs(tmp_path, "toy", item="scale")
     assert "# `$toy.scale`" in prev_item._repr_markdown_() and "## Implementation" in prev_item._repr_markdown_()
 
+    # Wildcard `*` / omitted namespace documents ALL public notebooks across folders (using repo folder name as title)
+    write_notebook(
+        messages_to_notebook([{"msg_type": "note", "content": "Root ping helper."}, {"msg_type": "code", "content": "%return 'pong'"}]),
+        tmp_path / "notebooks" / "ping.ipynb",
+    )
+    all_out = tmp_path / "ship_all"
+    all_res = build_docs(tmp_path, "*", all_out)
+    assert all_res["namespace"] == "*"
+    assert (all_out / "ping.md").is_file() and (all_out / "toy" / "scale.md").is_file()
+    assert (all_out / "toy" / "index.md").is_file()
+    assert "$ping" in (all_out / "llms.txt").read_text(encoding="utf-8")
+    assert "$toy.scale" in (all_out / "llms.txt").read_text(encoding="utf-8")
+    assert "$ping" in preview_docs(tmp_path, "*")._repr_markdown_()
+
+    # CLI omitted namespace defaults to `*`, and missing `ship-preview` prints a friendly hint instead of FileNotFoundError
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+    assert cli_main(["docs", "--out", str(tmp_path / "ship_cli"), "--preview", "--dir", str(tmp_path)]) == 1
+    out_msg = capsys.readouterr().out
+    assert 'pip install "litlib[docs]"' in out_msg
+    assert (tmp_path / "ship_cli" / "ping.md").is_file()
+
 
 def test_publish_and_builtin_litlib_commands(tmp_path: Path) -> None:
     """`litlib publish` scaffolds workflows + tests export, and built-in `$_litlib.*` works via unified `$` syntax."""
@@ -2537,9 +2562,11 @@ def test_publish_and_builtin_litlib_commands(tmp_path: Path) -> None:
     assert (pub_out / ".github" / "workflows" / "pages.yml").is_file()
     assert pub_res["pypi_pending_publisher"]["workflow_name"] == "publish.yml"
 
-    # `$_litlib.docs("calc")` with no out_dir returns clean native-Markdown `DocsPreview`!
+    # `$_litlib.docs()` / `$_litlib.docs("*")` / `$_litlib.docs("calc")` return clean native-Markdown `DocsPreview`!
     prev = ip.run_cell('$_litlib.docs("calc")')
     assert "$calc.add" in prev._repr_markdown_()
+    assert "$calc.add" in ip.run_cell("$_litlib.docs()")._repr_markdown_()
+    assert "$calc.add" in ip.run_cell('$_litlib.docs("*")')._repr_markdown_()
 
     # CLI `litlib publish --dry-run` works cleanly
     assert cli_main(["publish", "calc", "--out", str(tmp_path / "dry_pub"), "--pypi", "--dry-run", "--dir", str(tmp_path)]) == 0

@@ -397,7 +397,12 @@ def build_parser() -> argparse.ArgumentParser:
         "docs",
         help="Generate fastship (ship.fast.ai) Markdown docs + llms.txt and/or auto-synced agent spec",
     )
-    p_docs.add_argument("namespace", help="Namespace under notebooks/ (e.g. toy or litlib)")
+    p_docs.add_argument(
+        "namespace",
+        nargs="?",
+        default="*",
+        help="Namespace prefix under notebooks/ (default: '*' for all notebooks)",
+    )
     p_docs.add_argument("--out", default=None, help="Output directory for fastship Markdown docs tree (e.g. ./ship)")
     p_docs.add_argument("--spec", default=None, help="Path to auto-synced Markdown spec file (e.g. LITLIB_SPEC.md)")
     p_docs.add_argument("--check", action="store_true", help="Exit non-zero if --spec file is out of sync")
@@ -602,8 +607,12 @@ def main(argv: list[str] | None = None) -> int:
                 status = "in sync" if spec_in_sync else ("DRIFTED" if args.check else "updated")
                 print(f"  Spec {res['spec']['spec_path']}: {status}")
             if args.preview:
+                import shutil
                 import subprocess
 
+                if shutil.which("ship-preview") is None:
+                    print('  ship-preview not found; run `pip install "litlib[docs]"` first.')
+                    return 1
                 subprocess.run(["ship-preview"], cwd=str(Path(args.out).resolve()), check=False)
         elif args.spec:
             sres = sync_spec_file(

@@ -862,7 +862,7 @@ class LitlibRuntime:
         "archive": ("(patterns: list[str] | str, restore: bool = False, dry_run: bool = False, force: bool = False)", "Archive matching notebooks into notebooks/_archive/ (or restore=True to bring back)."),
         "clean": ("(paths: list[str] | None = None)", "Strip volatile outputs/metadata from notebooks while preserving SolveIt & litlib metadata."),
         "export": ("(namespace: str, out_dir: str, force: bool = False, dry_run: bool = False)", "Export notebooks/<namespace>/ into a standalone zero-litlib Python package."),
-        "docs": ("(namespace: str, out_dir: str | None = None, spec_out: str | None = None, check: bool = False, item: str | None = None, build: bool = False)", "Render clean Markdown docs in SolveIt, emit fastship (ship.fast.ai) docs + llms.txt, or sync/check spec."),
+        "docs": ("(namespace: str = '*', out_dir: str | None = None, spec_out: str | None = None, check: bool = False, item: str | None = None, build: bool = False)", "Render clean Markdown docs in SolveIt, emit fastship (ship.fast.ai) docs + llms.txt, or sync/check spec (default '*' for all notebooks)."),
         "publish": ("(namespace: str, out_dir: str, with_docs: bool = True, pypi: bool = False, run_tests: bool = False, create_repo: str | None = None, force: bool = False, dry_run: bool = False)", "Export package + build docs + optional pytest gate + CI/PyPI/Pages workflows + GitHub repo."),
     }
 
@@ -916,7 +916,7 @@ class LitlibRuntime:
         if cmd == "export":
             return export_namespace(self.root_dir, *args, notebooks_dir=self.config.notebooks_dir, **kwargs)
         if cmd == "docs":
-            ns = args[0] if args else kwargs.pop("namespace")
+            ns = args[0] if args else kwargs.pop("namespace", "*")
             out_dir = args[1] if len(args) > 1 else kwargs.pop("out_dir", None)
             spec_out = args[2] if len(args) > 2 else kwargs.pop("spec_out", None)
             check = bool(args[3] if len(args) > 3 else kwargs.pop("check", False))

@@ -27,6 +27,7 @@ from litlib.resolver import (
     _extract_dollar_call_refs,
     call_name_from_path,
     extract_notebook_signature,
+    iter_notebooks,
     iter_prefix_notebooks,
     notebook_to_messages,
     notebooks_root,
@@ -100,22 +101,27 @@ def _rel_md_href(from_rel_md: str, to_rel_md: str) -> str:
 
 def collect_namespace_docs(
     root_dir: Path | str,
-    namespace: str,
+    namespace: str = "*",
     *,
     notebooks_dir: str = "notebooks",
 ) -> tuple[str, list[DocEntry], list[str]]:
-    """Inspect `notebooks/<namespace>/` and return `(clean_ns, entries, index_notes)`."""
+    """Inspect `notebooks/<namespace>/` (or all of `notebooks/` when `namespace` is `""` or `"*"`) and return `(clean_ns, entries, index_notes)`."""
     root = Path(root_dir).resolve()
     clean_ns = namespace.strip().lstrip("$!").strip("/\\.").replace("/", ".")
-    if not clean_ns:
-        raise ValueError("Namespace must be non-empty.")
-
-    nb_paths = iter_prefix_notebooks(root, clean_ns, notebooks_dir=notebooks_dir)
-    if not nb_paths:
-        raise FileNotFoundError(f"No public notebooks found under {notebooks_dir}/{clean_ns.replace('.', '/')}/")
+    if clean_ns == "*":
+        clean_ns = ""
 
     nb_root = notebooks_root(root, notebooks_dir)
-    index_nb_path = nb_root.joinpath(*clean_ns.split("."), "_index.ipynb")
+    if clean_ns:
+        nb_paths = iter_prefix_notebooks(root, clean_ns, notebooks_dir=notebooks_dir)
+        if not nb_paths:
+            raise FileNotFoundError(f"No public notebooks found under {notebooks_dir}/{clean_ns.replace('.', '/')}/")
+        index_nb_path = nb_root.joinpath(*clean_ns.split("."), "_index.ipynb")
+    else:
+        nb_paths = iter_notebooks(root, notebooks_dir=notebooks_dir)
+        if not nb_paths:
+            raise FileNotFoundError(f"No public notebooks found under {notebooks_dir}/")
+        index_nb_path = nb_root / "_index.ipynb"
     index_notes: list[str] = []
     if index_nb_path.is_file():
         try:
@@ -178,7 +184,12 @@ def collect_namespace_docs(
 
         cls_name, methods = _extract_class_outline(exported_code)
         is_class = bool(cls_name and (not parsed_in or not parsed_in.params))
-        sub_parts = cname[len(clean_ns) + 1 :].split(".") if cname.startswith(clean_ns + ".") else [cname.split(".")[-1]]
+        if not clean_ns:
+            sub_parts = cname.split(".")
+        elif cname.startswith(clean_ns + "."):
+            sub_parts = cname[len(clean_ns) + 1 :].split(".")
+        else:
+            sub_parts = [cname.split(".")[-1]]
         rel_md = "/".join(sub_parts) + ".md"
 
         entry = DocEntry(
@@ -210,14 +221,17 @@ def collect_namespace_docs(
 
 def render_namespace_spec(
     root_dir: Path | str,
-    namespace: str,
+    namespace: str = "*",
     *,
     notebooks_dir: str = "notebooks",
 ) -> str:
-    """Render a maximally concise, deterministic agent-ready Markdown spec for `notebooks/<namespace>/`."""
-    clean_ns, entries, index_notes = collect_namespace_docs(root_dir, namespace, notebooks_dir=notebooks_dir)
+    """Render a maximally concise, deterministic agent-ready Markdown spec for `notebooks/<namespace>/` (or `*` for all)."""
+    root = Path(root_dir).resolve()
+    clean_ns, entries, index_notes = collect_namespace_docs(root, namespace, notebooks_dir=notebooks_dir)
+    title = clean_ns or root.name
+    src_label = f"{notebooks_dir}/{clean_ns.replace('.', '/')}/" if clean_ns else f"{notebooks_dir}/"
     lines: list[str] = [
-        f"## `{clean_ns}` API Reference *(auto-generated from `{notebooks_dir}/{clean_ns.replace('.', '/')}/`)*",
+        f"## `{title}` API Reference *(auto-generated from `{src_label}`)*",
         "",
     ]
     if index_notes:
@@ -246,16 +260,20 @@ def render_namespace_spec(
 
 def sync_spec_file(
     root_dir: Path | str,
-    namespace: str,
-    spec_path: Path | str,
+    namespace: str = "*",
+    spec_path: Path | str = "LITLIB_SPEC.md",
     *,
     notebooks_dir: str = "notebooks",
     check: bool = False,
 ) -> dict[str, Any]:
     """Generate or drift-check a Markdown spec file (updating ONLY the managed marker block if present)."""
+    root = Path(root_dir).resolve()
     sp = Path(spec_path).resolve()
-    rendered = render_namespace_spec(root_dir, namespace, notebooks_dir=notebooks_dir)
+    rendered = render_namespace_spec(root, namespace, notebooks_dir=notebooks_dir)
     wrapped = f"{SPEC_START_MARKER}\n{rendered}{SPEC_END_MARKER}\n"
+    spec_title = namespace.strip().lstrip("$!").strip("/\\.") or root.name
+    if spec_title == "*":
+        spec_title = root.name
 
     if sp.is_file():
         before = sp.read_text(encoding="utf-8")
@@ -264,10 +282,10 @@ def sync_spec_file(
             end_i = before.index(SPEC_END_MARKER) + len(SPEC_END_MARKER)
             after = before[:start_i] + f"{SPEC_START_MARKER}\n{rendered}{SPEC_END_MARKER}" + before[end_i:]
         else:
-            after = f"# `{namespace}` Spec\n\n{wrapped}"
+            after = f"# `{spec_title}` Spec\n\n{wrapped}"
         in_sync = after == before
     else:
-        after = f"# `{namespace}` Spec\n\n{wrapped}"
+        after = f"# `{spec_title}` Spec\n\n{wrapped}"
         in_sync = False
 
     if not check and not in_sync:
@@ -338,12 +356,20 @@ def _render_fastship_entry_md(e: DocEntry, by_name: dict[str, DocEntry], *, orde
     return "\n".join(fm + body).rstrip() + "\n"
 
 
-def _render_fastship_index_md(clean_ns: str, entries: list[DocEntry], index_notes: list[str]) -> str:
+def _render_fastship_index_md(
+    clean_ns: str,
+    entries: list[DocEntry],
+    index_notes: list[str],
+    *,
+    title: str = "",
+    notebooks_dir: str = "notebooks",
+) -> str:
     """Render `index.md` for the root of a `fastship` docs tree."""
-    lead = _first_lead(index_notes) or f"Documentation for `{clean_ns}`."
+    label = title or clean_ns or notebooks_dir
+    lead = _first_lead(index_notes) or f"Documentation for `{label}`."
     fm = [
         "---",
-        f"title: {_yaml_quote(clean_ns)}",
+        f"title: {_yaml_quote(label)}",
         f"description: {_yaml_quote(lead)}",
         "---",
         "",
@@ -353,9 +379,10 @@ def _render_fastship_index_md(clean_ns: str, entries: list[DocEntry], index_note
         body.extend(index_notes)
         body.append("")
     else:
-        body.append(f"# `{clean_ns}`")
+        src_label = f"{notebooks_dir}/{clean_ns.replace('.', '/')}/" if clean_ns else f"{notebooks_dir}/"
+        body.append(f"# `{label}`")
         body.append("")
-        body.append(f"Generated from `notebooks/{clean_ns.replace('.', '/')}/` by `litlib docs`.")
+        body.append(f"Generated from `{src_label}` by `litlib docs`.")
         body.append("")
 
     # Group cleanly by first subpackage folder (or top-level)
@@ -428,8 +455,8 @@ def _render_ship_toml(clean_ns: str, index_notes: list[str]) -> str:
 
 def build_docs(
     root_dir: Path | str,
-    namespace: str,
-    out_dir: Path | str,
+    namespace: str = "*",
+    out_dir: Path | str = "ship",
     *,
     notebooks_dir: str = "notebooks",
     spec_out: Path | str | None = None,
@@ -438,7 +465,9 @@ def build_docs(
     site_out: Path | str | None = None,
 ) -> dict[str, Any]:
     """Generate a plug-and-play `fastship` (`ship.fast.ai`) Markdown docs tree (+ optional `fastship` HTML build & spec sync)."""
-    clean_ns, entries, index_notes = collect_namespace_docs(root_dir, namespace, notebooks_dir=notebooks_dir)
+    root = Path(root_dir).resolve()
+    clean_ns, entries, index_notes = collect_namespace_docs(root, namespace, notebooks_dir=notebooks_dir)
+    title = clean_ns or root.name
     out = Path(out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     by_name = {e.call_name: e for e in entries}
@@ -447,13 +476,17 @@ def build_docs(
     # 1. `ship.toml` (only if not clobbering an existing customized `ship.toml`)
     ship_toml = out / "ship.toml"
     if not ship_toml.exists():
-        ship_toml.write_text(_render_ship_toml(clean_ns, index_notes), encoding="utf-8", newline="\n")
+        ship_toml.write_text(_render_ship_toml(title, index_notes), encoding="utf-8", newline="\n")
         written.append("ship.toml")
 
     # 2. Root `index.md` & `llms.txt`
-    (out / "index.md").write_text(_render_fastship_index_md(clean_ns, entries, index_notes), encoding="utf-8", newline="\n")
+    (out / "index.md").write_text(
+        _render_fastship_index_md(clean_ns, entries, index_notes, title=title, notebooks_dir=notebooks_dir),
+        encoding="utf-8",
+        newline="\n",
+    )
     written.append("index.md")
-    (out / "llms.txt").write_text(_render_llms_txt(clean_ns, entries, index_notes), encoding="utf-8", newline="\n")
+    (out / "llms.txt").write_text(_render_llms_txt(title, entries, index_notes), encoding="utf-8", newline="\n")
     written.append("llms.txt")
 
     # 3. Subpackage folder `index.md` files (so `fastship` builds clean nested sidebar sections)
@@ -478,7 +511,7 @@ def build_docs(
     # 5. Optional auto-synced agent spec file (`LITLIB_SPEC.md`)
     spec_res: dict[str, Any] | None = None
     if spec_out is not None:
-        spec_res = sync_spec_file(root_dir, clean_ns, spec_out, notebooks_dir=notebooks_dir, check=check_spec)
+        spec_res = sync_spec_file(root, clean_ns or "*", spec_out, notebooks_dir=notebooks_dir, check=check_spec)
 
     # 6. Optional plug-and-play `fastship` static HTML site build (when `fastship` is installed)
     fastship_site_dir: str | None = None
@@ -494,7 +527,7 @@ def build_docs(
             fastship_site_dir = str(target_html)
 
     return {
-        "namespace": clean_ns,
+        "namespace": clean_ns or "*",
         "out_dir": str(out),
         "pages": len(entries) + 1 + len(subpkgs),
         "written": written,
@@ -523,30 +556,34 @@ class DocsPreview:
 
 def preview_docs(
     root_dir: Path | str,
-    namespace: str,
+    namespace: str = "*",
     *,
     notebooks_dir: str = "notebooks",
     item: str | None = None,
 ) -> DocsPreview:
-    """Render clean native-Markdown docs for `namespace` (or a specific helper `item`) right inside SolveIt."""
-    clean_ns, entries, index_notes = collect_namespace_docs(root_dir, namespace, notebooks_dir=notebooks_dir)
+    """Render clean native-Markdown docs for `namespace` (or `*` for all notebooks, or a specific `item`) inside SolveIt."""
+    root = Path(root_dir).resolve()
+    clean_ns, entries, index_notes = collect_namespace_docs(root, namespace, notebooks_dir=notebooks_dir)
     by_name = {e.call_name: e for e in entries}
     if item:
         q = item.strip().lstrip("$!")
-        target = by_name.get(q) or by_name.get(f"{clean_ns}.{q}")
+        target = by_name.get(q) or (by_name.get(f"{clean_ns}.{q}") if clean_ns else None)
         if target is None:
-            raise FileNotFoundError(f"Helper `{item}` not found under `${clean_ns}`.")
+            scope = f"`${clean_ns}`" if clean_ns else "`*`"
+            raise FileNotFoundError(f"Helper `{item}` not found under {scope}.")
         md = _render_fastship_entry_md(target, by_name)
         # Strip YAML frontmatter for clean SolveIt Markdown cell rendering
         md_body = re.sub(r"^---\n.*?\n---\n+", "", md, count=1, flags=re.DOTALL)
         return DocsPreview(f"# `${target.call_name}`\n\n{md_body}", title=f"${target.call_name}")
 
-    md = _render_fastship_index_md(clean_ns, entries, index_notes)
+    title = clean_ns or root.name
+    ns_arg = f"{clean_ns!r}, " if clean_ns else ""
+    md = _render_fastship_index_md(clean_ns, entries, index_notes, title=title, notebooks_dir=notebooks_dir)
     md_body = re.sub(r"^---\n.*?\n---\n+", "", md, count=1, flags=re.DOTALL)
     md_body += (
         "\n---\n"
-        f"*Tip: Inspect one helper with `$_litlib.docs({clean_ns!r}, item='...')`, "
-        f"or build full `ship.fast.ai`-style HTML docs with `$_litlib.docs({clean_ns!r}, out_dir='./ship', build=True)` "
+        f"*Tip: Inspect one helper with `$_litlib.docs({ns_arg}item='...')`, "
+        f"or build full `ship.fast.ai`-style HTML docs with `$_litlib.docs({ns_arg}out_dir='./ship', build=True)` "
         "(`pip install 'litlib[docs]' && cd ship && ship-preview`).*\n"
     )
-    return DocsPreview(md_body, title=f"${clean_ns}")
+    return DocsPreview(md_body, title=f"${clean_ns}" if clean_ns else f"{title} ($*)")
