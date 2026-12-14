@@ -92,7 +92,7 @@
 <!-- litlib:auto-spec:start -->
 ## `litlib` API Reference *(auto-generated from `notebooks/litlib/`)*
 
-> `litlib` — Self-Hosted Literate Architecture
+> litlib
 
 | Callable | Kind | Calls | Summary |
 |---|---|---|---|
@@ -101,7 +101,7 @@
 | `$litlib.config.constants()` | function | *(leaf)* | Core configuration constants and literal type aliases (`PACKAGE_VERSION`, `CONFIG_FILENAME`). |
 | `$litlib.config.LitlibConfig()` | class | `$litlib.config.constants` | Dataclass for `.litlib.toml` workspace settings and live `%litlib_config` tuning. |
 | `$litlib.config.workspace()` | function | `$litlib.config.LitlibConfig`, `$litlib.config.constants` | Detect workspace root and load/save `.litlib.toml` configuration. |
-| `$litlib.docs.html_site()` | class | `$litlib.docs.spec` | Emit plug-and-play `fastship` (`ship.fast.ai`) Markdown docs + `ship.toml` + `llms.txt` (`build_docs`) and SolveIt Markdown preview (`preview_docs`). |
+| `$litlib.docs.html_site()` | class | `$litlib.docs.spec`, `$litlib.resolver.codec`, `$litlib.resolver.paths` | Emit plug-and-play `fastship` (`ship.fast.ai`) Markdown docs + `ship.toml` + `llms.txt` (`build_docs`) and SolveIt Markdown preview (`preview_docs`). |
 | `$litlib.docs.spec()` | class | `$litlib.resolver.codec`, `$litlib.resolver.paths`, `$litlib.transform.parsers`, `$litlib.transform.rewriter` | Collect namespace doc metadata (`DocEntry`) and render/drift-check auto-synced agent Markdown specs (`sync_spec_file`). |
 | `$litlib.exporter.codegen()` | class | `$litlib.resolver.codec`, `$litlib.resolver.compiler`, `$litlib.resolver.paths`, `$litlib.transform.parsers`, `$litlib.transform.rewriter`, `$litlib.transform.types` | Pure-`$` standalone codegen helpers: `$`→Python rewriter, `SimpleNamespace` & tuple bundle unpacking, and PEP 328 relative imports. |
 | `$litlib.exporter.export_namespace()` | function | `$litlib.exporter.codegen`, `$litlib.resolver.codec`, `$litlib.resolver.compiler`, `$litlib.resolver.paths`, `$litlib.transform.rewriter` | Export `notebooks/<namespace>/**/*.ipynb` into a standalone zero-`litlib` Python package with safe overwrite guards. |

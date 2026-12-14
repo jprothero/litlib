@@ -15,7 +15,7 @@ from ..resolver.compiler import compile_notebook
 from ..resolver.move import move_notebooks, rewrite_call_refs
 from ..resolver.paths import call_name_from_path, iter_notebooks, iter_prefix_notebooks, resolve_notebook_path, resolve_relative_prefix
 from ..transform.parsers import parse_inputs_cell, parse_inputs_spec, parse_return_line
-from .bridge import _COMPLETER_DOLLAR_RE, _run_now
+from .bridge import _COMPLETER_DOLLAR_RE, _LitlibMessage, _run_now
 
 from pathlib import Path
 from typing import Any
@@ -375,8 +375,8 @@ class _BuiltinsMixin:
         if replace:
             await self.dh.add_msg(call_line, msg_type="code", msgid=ordered_ids[0], position="before")
             await self.dh.del_msgs(ordered_ids)
-            return f"Extracted {len(ordered_ids)} cell(s) -> `${call_name}{sig_disp}` and replaced with `{call_line}`."
-        return f"Extracted {len(ordered_ids)} cell(s) -> `${call_name}{sig_disp}` (call with `{call_line}`)."
+            return _LitlibMessage(f"Extracted {len(ordered_ids)} cell(s) -> `${call_name}{sig_disp}` and replaced with `{call_line}`.")
+        return _LitlibMessage(f"Extracted {len(ordered_ids)} cell(s) -> `${call_name}{sig_disp}` (call with `{call_line}`).")
 
     async def amove(
         self,
@@ -443,6 +443,6 @@ class _BuiltinsMixin:
         for b in res["blocked"]:
             lines.append(f"  Skipped {b} (already exists; pass force=True to overwrite)")
         lines.append(f"{verb} {len(res['moved'])} notebook(s).")
-        return "\n".join(lines)
+        return _LitlibMessage("\n".join(lines))
 
 __all__ = ['_BuiltinsMixin']

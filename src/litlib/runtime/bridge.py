@@ -517,6 +517,13 @@ class _LitlibAnswer(str):
             return f"{body}\n\n---\n<sub>⚡ cached `$?` result (`{getattr(self, 'cache_key', '')}`) — reopen with `$?!\"...\"` to inspect or iterate</sub>"
         return body
 
+class _LitlibMessage(str):
+    """Plain `str` subclass that renders unquoted multi-line text in IPython/SolveIt while staying a real `str` for Python & AI tools."""
+
+    def _repr_pretty_(self, p: Any, cycle: bool) -> None:
+        del cycle
+        p.text(str(self))
+
 @dataclass
 class ActiveFrame:
     """State for one active inline sub-notebook frame."""
@@ -566,4 +573,4 @@ class ActiveFrame:
             "ai_cache_key": self.ai_cache_key,
         }
 
-__all__ = ['_IPYTHON_HISTORY_RE', '_COMPLETER_DOLLAR_RE', '_is_ipython_internal_key', '_LitlibPause', '_is_litlib_call_node', '_is_direct_return_call', '_needs_caller_replay', '_LitlibPendingUnfold', '_run_now', '_LitlibCard', 'DialogHelperBridge', '_LitlibAnswer', 'ActiveFrame']
+__all__ = ['_IPYTHON_HISTORY_RE', '_COMPLETER_DOLLAR_RE', '_is_ipython_internal_key', '_LitlibPause', '_is_litlib_call_node', '_is_direct_return_call', '_needs_caller_replay', '_LitlibPendingUnfold', '_run_now', '_LitlibCard', 'DialogHelperBridge', '_LitlibAnswer', '_LitlibMessage', 'ActiveFrame']

@@ -67,13 +67,14 @@ Open any SolveIt dialog in that directory. `litlib init` merges 2 tagged cells i
 
 | Syntax | What it does |
 |---|---|
-| `res = $foo(x)` / `$stats.zscore(xs)` | Run compiled notebook; unfolds inline if missing or on body runtime error |
-| `$!foo(x)` | Unfold existing `notebooks/foo.ipynb` (notes, prompts, code) inline to edit |
-| `$"query"` / `$stats."query"` | Search `notebooks/` (or a subfolder) with BM25 + subtoken MaxSim |
-| `$` / `$stats.` + `Ctrl+Space` | Autocomplete sub-notebook names and folder namespaces in SolveIt |
+| `res = $foo(x)` / `$stats.zscore(xs)` | Run compiled notebook from `notebooks/` root; unfolds inline if missing or on body runtime error |
+| `$.foo(x)` / `$..foo(x)` | Explicit relative call from the active notebook's folder |
+| `$!foo(x)` / `$!.foo(x)` | Unfold existing notebook (notes, prompts, code) inline to edit |
+| `$"query"` / `$stats."query"` / `$_litlib."q"` | Search `notebooks/` (or a folder / opt-in `_`-folder) with BM25 + subtoken MaxSim |
+| `$` / `$.` / `$_litlib.` + `Ctrl+Space` | Autocomplete sub-notebook names, folders, and built-in `$_litlib.*` commands in SolveIt |
 | `%return expr` / `%return expr -> T` | Validate optional `-> T`, save git-clean `.ipynb`, compile, index, restore scope |
 | `%revert` | Cancel an active inline edit and restore parent scope + dialog cleanly |
-| `&litlib_search` / `&litlib_read` / `&litlib_extract` | SolveIt AI tools to search, inspect, and refactor dialog cells into `$` helpers |
+| `$_litlib.*` / `&litlib_*` | Built-in `search`, `read`, `extract`, `mv`, `archive`, `clean`, `export`, `docs`, `publish` |
 
 ---
 
@@ -97,19 +98,29 @@ Open any SolveIt dialog in that directory. `litlib init` merges 2 tagged cells i
 - `litlib init [--no-autoreload] [--verbose]`
 - `litlib search "<query>" [--prefix stats]`
 - `litlib index [--force]`
+- `litlib mv <src> <dst> [--dry-run] [--force]` — move/rename notebooks or folders, token-safely rewriting `$` callers + `$prefix."query"` searches
 - `litlib archive <patterns...> [--restore] [--dry-run] [--force]` — move matching notebooks (`qa/*` or `qa.*`) to `notebooks/_archive/` (any `_`-prefixed folder/file stays private and unindexed) with live-caller warnings
 - `litlib clean [paths...]` — strip volatile code outputs, execution counts, and random cell IDs while keeping AI prompt replies & all native SolveIt/`litlib` metadata (also runs automatically on `%return`)
+- `litlib export <namespace> --out <dir> [--force] [--dry-run]` — export pure-`$` functions, hoisted classes, and `SimpleNamespace` bundles into a standalone zero-`litlib` Python package
+- `litlib docs [namespace] [--out ./ship] [--build] [--preview] [--spec SPEC.md] [--check]` — generate `fastship` (`ship.fast.ai`) Markdown/HTML docs (`pip install "litlib[docs]"`) + `llms.txt` and auto-synced agent specs
+- `litlib publish <namespace> --out <dir> [--pypi] [--test] [--create-repo owner/repo]` — export + docs + pytest gate + GitHub Actions CI/PyPI/Pages workflows
 
 </details>
 
 ---
 
+## Documentation & Self-Hosting
+
+`litlib` is **self-hosted**: all of `src/litlib/` is auto-exported directly from [`notebooks/litlib/`](notebooks/litlib/) via `litlib export litlib --out .` (verified in CI by byte-for-byte freshness and a Stage-1 == Stage-2 fixed point).
+
+Browse the live `fastship` docs (Getting Started, start-to-finish Architecture Walkthrough, API Reference, and `llms.txt`) at **[jprothero.github.io/litlib](https://jprothero.github.io/litlib/)**.
+
+---
+
 ## Roadmap
 
-- **Local Jupyter / `nbclassic` & [`aai-coding`](https://github.com/AnswerDotAI/aai-coding) support:** Auto-detect whether `litlib` is running inside SolveIt or a local notebook server, adapt inline frames accordingly, and integrate with Answer.AI's `aai-coding` / `clikernel` workflow for local AI coding harnesses.
+- **Local Jupyter / `nbclassic` & MCP live-kernel pairing:** Auto-detect whether `litlib` is running inside SolveIt or a local notebook server, adapt inline frames accordingly, and integrate with local AI coding harnesses.
 - **Optional semantic search:** Pluggable local late-interaction / neural embeddings alongside BM25 for large notebook libraries.
-- **`litlib promote` / `export`:** Package a `notebooks/` tree into a standalone, pip-installable Python library (with tests) for use outside notebooks.
-- **`litlib docs`:** Generate a clean `nbdev`-style documentation site directly from `notebooks/`.
 
 ---
 

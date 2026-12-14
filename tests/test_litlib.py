@@ -2727,7 +2727,12 @@ def test_selfhost_fixed_point_and_spec_sync(tmp_path: Path) -> None:
     )
     assert (docs_out / "ship.toml").is_file()
     assert (docs_out / "llms.txt").is_file()
-    assert "Self-Hosted Literate Architecture" in (docs_out / "index.md").read_text(encoding="utf-8")
+    ship_toml = (docs_out / "ship.toml").read_text(encoding="utf-8")
+    assert 'ship-path = "."' in ship_toml and 'logo = "assets/icon.png"' in ship_toml and "nav-links" in ship_toml
+    assert (docs_out / "getting_started.md").is_file()
+    assert (docs_out / "walkthrough.md").is_file()
+    assert (docs_out / "api" / "index.md").is_file()
+    assert "Build a live, composable, self-hosted library" in (docs_out / "index.md").read_text(encoding="utf-8")
 
     # 4. Stage-1 executes every self-hosted notebook live via `$` AND reloads nested subpackage leaves cleanly!
     subprocess.run(
