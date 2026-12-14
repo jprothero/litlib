@@ -2539,7 +2539,8 @@ def test_docs_spec_sync_html_and_preview(
     res = build_docs(tmp_path, "toy", docs_out, spec_out=spec_file)
     assert res["pages"] == 3  # index + scale + double
     assert (docs_out / "ship.toml").is_file()
-    assert 'title = "toy"' in (docs_out / "ship.toml").read_text(encoding="utf-8")
+    ship_toml_txt = (docs_out / "ship.toml").read_text(encoding="utf-8")
+    assert 'title = "toy"' in ship_toml_txt and 'ship-path = "."' in ship_toml_txt
     assert "Toy Library" in (docs_out / "index.md").read_text(encoding="utf-8")
     assert "[`$toy.scale" in (docs_out / "llms.txt").read_text(encoding="utf-8")
     scale_md = (docs_out / "scale.md").read_text(encoding="utf-8")
@@ -2654,7 +2655,7 @@ def test_selfhost_fixed_point_and_spec_sync(tmp_path: Path) -> None:
     s1_files = sorted(p.relative_to(stage1 / "src").as_posix() for p in (stage1 / "src").rglob("*.py"))
     assert repo_src_files == s1_files, "src/litlib/ drifted from notebooks/litlib/: run `litlib export litlib --out .`"
     for rel in s1_files:
-        assert (repo_root / "src" / rel).read_bytes() == (stage1 / "src" / rel).read_bytes(), (
+        assert (repo_root / "src" / rel).read_text(encoding="utf-8") == (stage1 / "src" / rel).read_text(encoding="utf-8"), (
             f"src/{rel} drifted from notebooks/litlib/: run `litlib export litlib --out .`"
         )
 

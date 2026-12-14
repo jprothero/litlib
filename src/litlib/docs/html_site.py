@@ -152,6 +152,7 @@ def _render_ship_toml(clean_ns: str, index_notes: list[str]) -> str:
     return (
         f'title = "{clean_ns}"\n'
         f'description = {_yaml_quote(lead)}\n'
+        'ship-path = "."\n'
         'output = "_docs"\n'
         "toc = true\n"
         "toc-depth = 3\n"
@@ -178,11 +179,15 @@ def build_docs(
     by_name = {e.call_name: e for e in entries}
     written: list[str] = []
 
-    # 1. `ship.toml` (only if not clobbering an existing customized `ship.toml`)
+    # 1. `ship.toml` (only if not clobbering an existing customized `ship.toml`; auto-heal missing `ship-path`)
     ship_toml = out / "ship.toml"
     if not ship_toml.exists():
         ship_toml.write_text(_render_ship_toml(title, index_notes), encoding="utf-8", newline="\n")
         written.append("ship.toml")
+    else:
+        existing_toml = ship_toml.read_text(encoding="utf-8")
+        if "ship-path" not in existing_toml and "ship_path" not in existing_toml and not (out / "ship").is_dir():
+            ship_toml.write_text('ship-path = "."\n' + existing_toml, encoding="utf-8", newline="\n")
 
     # 2. Root `index.md` & `llms.txt`
     (out / "index.md").write_text(
@@ -228,7 +233,7 @@ def build_docs(
             fastship_missing = True
         else:
             target_html = Path(site_out).resolve() if site_out else (out / "_docs")
-            Site.from_dir(out).build(out=target_html)
+            Site.from_dir(out, py_docs=False).build(out=target_html)
             fastship_site_dir = str(target_html)
 
     return {
