@@ -350,6 +350,7 @@ def _render_fastship_index_md(
     fm = [
         "---",
         f"title: {_yaml_quote(page_title)}",
+        f"pagetitle: {_yaml_quote(f'{page_title} – {lead}' if lead else page_title)}",
         f"description: {_yaml_quote(lead)}",
     ]
     if has_wordmark:
