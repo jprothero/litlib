@@ -2798,49 +2798,133 @@ def test_builtin_paths_resolve_from_workspace_root(tmp_path: Path, monkeypatch: 
     write_notebook(nb, pkg_dir / "double.ipynb")
 
     # Simulate running inside a SolveIt dialog under `notebooks/toy/`
+    import sys
+
     monkeypatch.chdir(pkg_dir)
-    rt = LitlibRuntime(root_dir=tmp_path)
+    orig_sys_path = list(sys.path)
+    try:
+        rt = LitlibRuntime(root_dir=tmp_path)
 
-    # 1. `$_litlib.export("toy")` (default ".") and explicit "." both write to `<root>/src/toy/`, NOT `notebooks/toy/src/toy/`
-    res_default = rt.call("_litlib.export", "toy")
-    assert Path(res_default["out_dir"]).resolve() == tmp_path.resolve()
-    assert (tmp_path / "src" / "toy" / "double.py").is_file()
-    assert not (pkg_dir / "src").exists()
+        # 1. `$_litlib.export("toy")` (default ".") and explicit "." both write to `<root>/src/toy/`, NOT `notebooks/toy/src/toy/`
+        res_default = rt.call("_litlib.export", "toy")
+        assert Path(res_default["out_dir"]).resolve() == tmp_path.resolve()
+        assert (tmp_path / "src" / "toy" / "double.py").is_file()
+        assert not (pkg_dir / "src").exists()
 
-    res_dot = rt.call("_litlib.export", "toy", ".")
-    assert Path(res_dot["out_dir"]).resolve() == tmp_path.resolve()
+        res_dot = rt.call("_litlib.export", "toy", ".")
+        assert Path(res_dot["out_dir"]).resolve() == tmp_path.resolve()
 
-    # 2. Absolute `out_dir` is respected as-is
-    abs_out = tmp_path / "external_pkg"
-    res_abs = rt.call("_litlib.export", "toy", str(abs_out))
-    assert Path(res_abs["out_dir"]).resolve() == abs_out.resolve()
-    assert (abs_out / "src" / "toy" / "double.py").is_file()
+        # 2. Absolute `out_dir` is respected as-is
+        abs_out = tmp_path / "external_pkg"
+        res_abs = rt.call("_litlib.export", "toy", str(abs_out))
+        assert Path(res_abs["out_dir"]).resolve() == abs_out.resolve()
+        assert (abs_out / "src" / "toy" / "double.py").is_file()
 
-    # 3. `$_litlib.docs` relative `out_dir` & `spec_out` resolve from workspace root
-    docs_res = rt.call("_litlib.docs", "toy", "ship_out", "TOY_SPEC.md")
-    assert Path(docs_res["out_dir"]).resolve() == (tmp_path / "ship_out").resolve()
-    assert (tmp_path / "ship_out" / "index.md").is_file()
-    assert (tmp_path / "TOY_SPEC.md").is_file()
-    assert not (pkg_dir / "ship_out").exists()
-    assert not (pkg_dir / "TOY_SPEC.md").exists()
+        # 3. `$_litlib.docs` relative `out_dir` & `spec_out` resolve from workspace root
+        docs_res = rt.call("_litlib.docs", "toy", "ship_out", "TOY_SPEC.md")
+        assert Path(docs_res["out_dir"]).resolve() == (tmp_path / "ship_out").resolve()
+        assert (tmp_path / "ship_out" / "index.md").is_file()
+        assert (tmp_path / "TOY_SPEC.md").is_file()
+        assert not (pkg_dir / "ship_out").exists()
+        assert not (pkg_dir / "TOY_SPEC.md").exists()
 
-    # 4. `$_litlib.publish` defaults `out_dir` to workspace root and respects relative subdir
-    pub_res = rt.call("_litlib.publish", "toy", "pub_out", with_docs=True, run_tests=False)
-    assert Path(pub_res["out_dir"]).resolve() == (tmp_path / "pub_out").resolve()
-    assert (tmp_path / "pub_out" / "src" / "toy" / "double.py").is_file()
-    assert not (pkg_dir / "pub_out").exists()
+        # 4. `$_litlib.publish` defaults `out_dir` to workspace root and respects relative subdir
+        pub_res = rt.call("_litlib.publish", "toy", "pub_out", with_docs=True, run_tests=False)
+        assert Path(pub_res["out_dir"]).resolve() == (tmp_path / "pub_out").resolve()
+        assert (tmp_path / "pub_out" / "src" / "toy" / "double.py").is_file()
+        assert not (pkg_dir / "pub_out").exists()
 
-    # 5. `$_litlib.clean` resolves relative notebook paths from workspace root
-    dirty = read_notebook(pkg_dir / "double.ipynb")
-    dirty["cells"][1]["execution_count"] = 7
-    write_notebook(dirty, pkg_dir / "double.ipynb")
-    clean_res = rt.call("_litlib.clean", "notebooks/toy/double.ipynb")
-    assert clean_res == {"cleaned": 1, "total": 1}
+        # 5. `$_litlib.clean` resolves relative notebook paths from workspace root
+        dirty = read_notebook(pkg_dir / "double.ipynb")
+        dirty["cells"][1]["execution_count"] = 7
+        write_notebook(dirty, pkg_dir / "double.ipynb")
+        clean_res = rt.call("_litlib.clean", "notebooks/toy/double.ipynb")
+        assert clean_res == {"cleaned": 1, "total": 1}
 
-    # 6. CLI `litlib export` and `litlib publish` default `--out` to workspace root (`--dir`)
-    assert cli_main(["export", "toy", "--dir", str(tmp_path)]) == 0
-    assert (tmp_path / "src" / "toy" / "double.py").is_file()
-    assert cli_main(["publish", "toy", "--no-docs", "--dir", str(tmp_path)]) == 0
+        # 6. CLI `litlib export` and `litlib publish` default `--out` to workspace root (`--dir`)
+        assert cli_main(["export", "toy", "--dir", str(tmp_path)]) == 0
+        assert (tmp_path / "src" / "toy" / "double.py").is_file()
+        assert cli_main(["publish", "toy", "--no-docs", "--dir", str(tmp_path)]) == 0
+    finally:
+        sys.path[:] = orig_sys_path
+
+
+def test_export_makes_package_immediately_importable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`$_litlib.export` adds `<out>/src` to `sys.path` and invalidates import caches so `import <pkg>` works on the next cell."""
+    import importlib
+    import sys
+
+    from litlib.resolver import clean_notebook, messages_to_notebook, write_notebook
+
+    pkg_dir = tmp_path / "notebooks" / "minstats_live"
+    pkg_dir.mkdir(parents=True)
+    write_notebook(
+        clean_notebook(
+            messages_to_notebook(
+                [
+                    {"msg_type": "note", "content": "Z-score normalize a list of floats."},
+                    {"msg_type": "code", "content": "# inputs: xs: list[float]"},
+                    {
+                        "msg_type": "code",
+                        "content": (
+                            "#| export\n"
+                            "mu = sum(xs) / len(xs)\n"
+                            "var = sum((x - mu) ** 2 for x in xs) / len(xs)\n"
+                            "std = var ** 0.5\n"
+                            "%return [0.0 for _ in xs] if std == 0 else [(x - mu) / std for x in xs]"
+                        ),
+                        "exported": 1,
+                    },
+                ]
+            )
+        ),
+        pkg_dir / "zscore.ipynb",
+    )
+
+    monkeypatch.chdir(pkg_dir)
+    orig_sys_path = list(sys.path)
+    try:
+        # Initially no `src/` exists, so `sys.path` is untouched
+        rt = LitlibRuntime(root_dir=tmp_path)
+        assert str((tmp_path / "src").resolve()) not in sys.path
+
+        # Export -> `<root>/src` is added automatically and `minstats_live` imports immediately!
+        res = rt.call("_litlib.export", "minstats_live")
+        expected_src = str((tmp_path / "src").resolve())
+        assert res["importable_from"] == expected_src
+        assert expected_src in sys.path
+
+        mod = importlib.import_module("minstats_live")
+        assert mod.zscore([5.0, 5.0, 5.0]) == [0.0, 0.0, 0.0]
+        zs = mod.zscore([1.0, 2.0, 3.0])
+        assert abs(zs[1]) < 1e-9 and zs[0] < 0 < zs[2]
+
+        # Adding a second notebook and re-exporting makes the new submodule immediately importable too
+        write_notebook(
+            clean_notebook(
+                messages_to_notebook(
+                    [
+                        {"msg_type": "note", "content": "Arithmetic mean."},
+                        {"msg_type": "code", "content": "# inputs: xs: list[float]"},
+                        {"msg_type": "code", "content": "#| export\n%return sum(xs) / len(xs)", "exported": 1},
+                    ]
+                )
+            ),
+            pkg_dir / "mean.ipynb",
+        )
+        rt.call("_litlib.export", "minstats_live")
+        mean_mod = importlib.import_module("minstats_live.mean")
+        assert mean_mod.mean([2.0, 4.0, 6.0]) == 4.0
+
+        # A fresh runtime opened in a workspace that already has `src/` also auto-registers `src/` on init
+        sys.path[:] = orig_sys_path
+        LitlibRuntime(root_dir=tmp_path)
+        assert expected_src in sys.path
+    finally:
+        sys.path[:] = orig_sys_path
+        for k in [k for k in sys.modules if k == "minstats_live" or k.startswith("minstats_live.")]:
+            sys.modules.pop(k, None)
+
 
 
 

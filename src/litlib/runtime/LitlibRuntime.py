@@ -19,9 +19,11 @@ from .frames_mixin import _FramesMixin
 from .typing_mixin import _TypingMixin
 
 import asyncio
+import importlib
 import json
 import os
 import re
+import sys
 import traceback
 from pathlib import Path
 from typing import Any
@@ -53,8 +55,23 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
         # One-shot return memo for auto-replayed caller cells (`(caller_msgid, call_name) -> return_value`)
         # so replaying `%return $!step2()` or `a = $!step1()\nb = $step2(a)` returns the just-emitted value without looping.
         self._replay_return_values: dict[tuple[str, str], Any] = {}
+        self.ensure_src_on_path()
         if self.ip is not None:
             self.snapshot_baseline_ns()
+
+    def ensure_src_on_path(self, out_dir: Path | str | None = None) -> Path | None:
+        """Add `<dir>/src` to `sys.path` when it exists and invalidate import caches so exported packages import immediately."""
+        base = Path(out_dir).resolve() if out_dir is not None else self.root_dir
+        src_dir = base / "src"
+        if not src_dir.is_dir():
+            return None
+        src_str = str(src_dir)
+        norm = os.path.normcase(src_str)
+        existing = {os.path.normcase(os.path.abspath(p)) for p in sys.path if p}
+        if norm not in existing:
+            sys.path.insert(0, src_str)
+        importlib.invalidate_caches()
+        return src_dir
 
     def register_pause_handler(self) -> None:
         """Install a silent IPython exception handler for `_LitlibPause` (stops multi-`$` cells with zero traceback)."""

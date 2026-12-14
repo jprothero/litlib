@@ -232,7 +232,12 @@ class _BuiltinsMixin:
             raw_out = args[1] if len(args) > 1 else kwargs.pop("out_dir", ".")
             out_path = self._resolve_workspace_path(raw_out)
             rest = args[2:]
-            return export_namespace(self.root_dir, ns, out_path, *rest, notebooks_dir=self.config.notebooks_dir, **kwargs)
+            res = export_namespace(self.root_dir, ns, out_path, *rest, notebooks_dir=self.config.notebooks_dir, **kwargs)
+            if not res.get("dry_run"):
+                src_dir = self.ensure_src_on_path(res["out_dir"])
+                if src_dir is not None:
+                    res["importable_from"] = str(src_dir)
+            return res
         if cmd == "docs":
             ns = args[0] if args else kwargs.pop("namespace", "*")
             out_dir = args[1] if len(args) > 1 else kwargs.pop("out_dir", None)
@@ -261,7 +266,12 @@ class _BuiltinsMixin:
             raw_out = args[1] if len(args) > 1 else kwargs.pop("out_dir", ".")
             out_path = self._resolve_workspace_path(raw_out)
             rest = args[2:]
-            return publish_namespace(self.root_dir, ns, out_path, *rest, notebooks_dir=self.config.notebooks_dir, **kwargs)
+            res = publish_namespace(self.root_dir, ns, out_path, *rest, notebooks_dir=self.config.notebooks_dir, **kwargs)
+            if not res.get("dry_run"):
+                src_dir = self.ensure_src_on_path(res["out_dir"])
+                if src_dir is not None:
+                    res["importable_from"] = str(src_dir)
+            return res
         if cmd == "mv":
             src_arg = args[0] if args else kwargs.pop("src")
             dst_arg = args[1] if len(args) > 1 else kwargs.pop("dst")
