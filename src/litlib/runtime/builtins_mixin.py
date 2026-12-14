@@ -170,9 +170,9 @@ class _BuiltinsMixin:
         "mv": ("(src: str, dst: str, dry_run: bool = False, force: bool = False)", "Move/rename a sub-notebook or folder, rewriting $ callers and refreshing the index."),
         "archive": ("(patterns: list[str] | str, restore: bool = False, dry_run: bool = False, force: bool = False)", "Archive matching notebooks into notebooks/_archive/ (or restore=True to bring back)."),
         "clean": ("(paths: list[str] | None = None)", "Strip volatile outputs/metadata from notebooks while preserving SolveIt & litlib metadata."),
-        "export": ("(namespace: str, out_dir: str, force: bool = False, dry_run: bool = False)", "Export notebooks/<namespace>/ into a standalone zero-litlib Python package."),
+        "export": ("(namespace: str, out_dir: str = '.', force: bool = False, dry_run: bool = False)", "Export notebooks/<namespace>/ into a standalone zero-litlib Python package (relative paths resolve from workspace root)."),
         "docs": ("(namespace: str = '*', out_dir: str | None = None, spec_out: str | None = None, check: bool = False, item: str | None = None, build: bool = False)", "Render clean Markdown docs in SolveIt, emit fastship (ship.fast.ai) docs + llms.txt, or sync/check spec (default '*' for all notebooks)."),
-        "publish": ("(namespace: str, out_dir: str, with_docs: bool = True, pypi: bool = False, run_tests: bool = False, create_repo: str | None = None, force: bool = False, dry_run: bool = False)", "Export package + build docs + optional pytest gate + CI/PyPI/Pages workflows + GitHub repo."),
+        "publish": ("(namespace: str, out_dir: str = '.', with_docs: bool = True, pypi: bool = False, run_tests: bool = False, create_repo: str | None = None, force: bool = False, dry_run: bool = False)", "Export package + build docs + optional pytest gate + CI/PyPI/Pages workflows + GitHub repo."),
     }
 
     @classmethod
@@ -195,6 +195,11 @@ class _BuiltinsMixin:
             )
         return entries
 
+    def _resolve_workspace_path(self, p: Path | str) -> Path:
+        """Resolve relative `$_litlib.*` paths against `self.root_dir` (not an open notebook subfolder cwd)."""
+        path = Path(p)
+        return path.resolve() if path.is_absolute() else (self.root_dir / path).resolve()
+
     def _run_builtin_litlib_sync(self, cmd: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
 
         if cmd == "search":
@@ -215,11 +220,19 @@ class _BuiltinsMixin:
             return res
         if cmd == "clean":
             paths = args[0] if args else kwargs.get("paths")
-            targets = [Path(p).resolve() for p in paths] if paths else iter_notebooks(self.root_dir, self.config.notebooks_dir)
+            if paths:
+                path_list = [paths] if isinstance(paths, (str, Path)) else list(paths)
+                targets = [self._resolve_workspace_path(p) for p in path_list]
+            else:
+                targets = iter_notebooks(self.root_dir, self.config.notebooks_dir)
             cleaned = sum(1 for p in targets if p.is_file() and clean_notebook_file(p))
             return {"cleaned": cleaned, "total": len(targets)}
         if cmd == "export":
-            return export_namespace(self.root_dir, *args, notebooks_dir=self.config.notebooks_dir, **kwargs)
+            ns = args[0] if args else kwargs.pop("namespace")
+            raw_out = args[1] if len(args) > 1 else kwargs.pop("out_dir", ".")
+            out_path = self._resolve_workspace_path(raw_out)
+            rest = args[2:]
+            return export_namespace(self.root_dir, ns, out_path, *rest, notebooks_dir=self.config.notebooks_dir, **kwargs)
         if cmd == "docs":
             ns = args[0] if args else kwargs.pop("namespace", "*")
             out_dir = args[1] if len(args) > 1 else kwargs.pop("out_dir", None)
@@ -227,23 +240,28 @@ class _BuiltinsMixin:
             check = bool(args[3] if len(args) > 3 else kwargs.pop("check", False))
             item = kwargs.pop("item", None)
             build_site = bool(kwargs.pop("build", False))
+            resolved_spec = self._resolve_workspace_path(spec_out) if spec_out is not None else None
             if out_dir is not None:
                 return build_docs(
                     self.root_dir,
                     ns,
-                    out_dir,
+                    self._resolve_workspace_path(out_dir),
                     notebooks_dir=self.config.notebooks_dir,
-                    spec_out=spec_out,
+                    spec_out=resolved_spec,
                     check_spec=check,
                     build_site=build_site,
                 )
-            if spec_out is not None:
+            if resolved_spec is not None:
                 return sync_spec_file(
-                    self.root_dir, ns, spec_out, notebooks_dir=self.config.notebooks_dir, check=check
+                    self.root_dir, ns, resolved_spec, notebooks_dir=self.config.notebooks_dir, check=check
                 )
             return preview_docs(self.root_dir, ns, notebooks_dir=self.config.notebooks_dir, item=item)
         if cmd == "publish":
-            return publish_namespace(self.root_dir, *args, notebooks_dir=self.config.notebooks_dir, **kwargs)
+            ns = args[0] if args else kwargs.pop("namespace")
+            raw_out = args[1] if len(args) > 1 else kwargs.pop("out_dir", ".")
+            out_path = self._resolve_workspace_path(raw_out)
+            rest = args[2:]
+            return publish_namespace(self.root_dir, ns, out_path, *rest, notebooks_dir=self.config.notebooks_dir, **kwargs)
         if cmd == "mv":
             src_arg = args[0] if args else kwargs.pop("src")
             dst_arg = args[1] if len(args) > 1 else kwargs.pop("dst")

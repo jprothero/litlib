@@ -2781,6 +2781,64 @@ def test_selfhost_fixed_point_and_spec_sync(tmp_path: Path) -> None:
     )
 
 
+def test_builtin_paths_resolve_from_workspace_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`$_litlib.export` / `docs` / `publish` / `clean` resolve relative paths from workspace root even inside a subfolder cwd."""
+    from litlib.resolver import clean_notebook, messages_to_notebook, write_notebook
+
+    pkg_dir = tmp_path / "notebooks" / "toy"
+    pkg_dir.mkdir(parents=True)
+    nb = clean_notebook(
+        messages_to_notebook(
+            [
+                {"msg_type": "note", "content": "Double a number."},
+                {"msg_type": "code", "content": "#| export\n# inputs: x\n%return x * 2", "exported": 1},
+            ]
+        )
+    )
+    write_notebook(nb, pkg_dir / "double.ipynb")
+
+    # Simulate running inside a SolveIt dialog under `notebooks/toy/`
+    monkeypatch.chdir(pkg_dir)
+    rt = LitlibRuntime(root_dir=tmp_path)
+
+    # 1. `$_litlib.export("toy")` (default ".") and explicit "." both write to `<root>/src/toy/`, NOT `notebooks/toy/src/toy/`
+    res_default = rt.call("_litlib.export", "toy")
+    assert Path(res_default["out_dir"]).resolve() == tmp_path.resolve()
+    assert (tmp_path / "src" / "toy" / "double.py").is_file()
+    assert not (pkg_dir / "src").exists()
+
+    res_dot = rt.call("_litlib.export", "toy", ".")
+    assert Path(res_dot["out_dir"]).resolve() == tmp_path.resolve()
+
+    # 2. Absolute `out_dir` is respected as-is
+    abs_out = tmp_path / "external_pkg"
+    res_abs = rt.call("_litlib.export", "toy", str(abs_out))
+    assert Path(res_abs["out_dir"]).resolve() == abs_out.resolve()
+    assert (abs_out / "src" / "toy" / "double.py").is_file()
+
+    # 3. `$_litlib.docs` relative `out_dir` & `spec_out` resolve from workspace root
+    docs_res = rt.call("_litlib.docs", "toy", "ship_out", "TOY_SPEC.md")
+    assert Path(docs_res["out_dir"]).resolve() == (tmp_path / "ship_out").resolve()
+    assert (tmp_path / "ship_out" / "index.md").is_file()
+    assert (tmp_path / "TOY_SPEC.md").is_file()
+    assert not (pkg_dir / "ship_out").exists()
+    assert not (pkg_dir / "TOY_SPEC.md").exists()
+
+    # 4. `$_litlib.publish` defaults `out_dir` to workspace root and respects relative subdir
+    pub_res = rt.call("_litlib.publish", "toy", "pub_out", with_docs=True, run_tests=False)
+    assert Path(pub_res["out_dir"]).resolve() == (tmp_path / "pub_out").resolve()
+    assert (tmp_path / "pub_out" / "src" / "toy" / "double.py").is_file()
+    assert not (pkg_dir / "pub_out").exists()
+
+    # 5. `$_litlib.clean` resolves relative notebook paths from workspace root
+    dirty = read_notebook(pkg_dir / "double.ipynb")
+    dirty["cells"][1]["execution_count"] = 7
+    write_notebook(dirty, pkg_dir / "double.ipynb")
+    clean_res = rt.call("_litlib.clean", "notebooks/toy/double.ipynb")
+    assert clean_res == {"cleaned": 1, "total": 1}
+
+
+
 
 
 
