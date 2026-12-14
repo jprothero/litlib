@@ -208,7 +208,7 @@ def iter_notebooks(root_dir: Path, notebooks_dir: str = "notebooks") -> list[Pat
         for fname in sorted(filenames):
             if fname.endswith(".ipynb") and fname != "CRAFT.ipynb" and not fname.startswith((".", "_")):
                 found.append(base / fname)
-    return sorted(found)
+    return sorted(found, key=lambda p: (p.as_posix().lower(), p.as_posix()))
 
 def iter_prefix_notebooks(root_dir: Path, prefix: str, notebooks_dir: str = "notebooks") -> list[Path]:
     """Walk an explicitly addressed subtree `<notebooks_dir>/<prefix>/` (allowing `_`-prefixed ancestor folders).
@@ -240,7 +240,7 @@ def iter_prefix_notebooks(root_dir: Path, prefix: str, notebooks_dir: str = "not
         for fname in sorted(filenames):
             if fname.endswith(".ipynb") and fname != "CRAFT.ipynb" and not fname.startswith((".", "_")):
                 found.append(base / fname)
-    return sorted(found)
+    return sorted(found, key=lambda p: (p.as_posix().lower(), p.as_posix()))
 
 def _prune_empty_parents(path: Path, stop_at: Path) -> None:
     cur = path.parent.resolve()
