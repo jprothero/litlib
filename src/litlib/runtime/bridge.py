@@ -361,6 +361,14 @@ class DialogHelperBridge:
             except TypeError:
                 return await self._acall("run_cells", mid)
 
+    async def run_prompt(self, mid: str) -> Any:
+        """Execute a SolveIt `prompt` message by id via `dialoghelper.core.run_prompt` (falling back to `run_cells`)."""
+        if self._dh is None or not mid:
+            return None
+        if hasattr(self._dh, "run_prompt"):
+            return await self._acall("run_prompt", msgid=mid, show=False)
+        return await self.run_cells(mid)
+
     def _unwrap(self, res: Any) -> Any:
         """Resolve an `async def` result from sync code via `dhc.run_sync`; refuse while this thread's loop runs (it would deadlock)."""
         if not inspect.isawaitable(res):

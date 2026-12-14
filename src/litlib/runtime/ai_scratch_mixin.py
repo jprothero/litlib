@@ -248,7 +248,7 @@ class _AIScratchMixin:
                 p_mid = prompt_msgid
 
                 async def _trigger_ai_prompt() -> None:
-                    await self.dh.run_cells(p_mid)
+                    await self.dh.run_prompt(p_mid)
 
                 await self._aschedule_post_run(_trigger_ai_prompt)
             elif focus_msgid:
