@@ -316,6 +316,11 @@ _HOME_HERO_CSS = (
     ".title-block { display: none; }\n"
     ".litlib-hero { margin: 0 0 1.75rem; }\n"
     ".litlib-hero img { height: 84px; width: auto; max-width: 100%; display: block; margin: 0 0 0.65rem; }\n"
+    ".litlib-hero img.logo-dark { display: none; }\n"
+    "@media (prefers-color-scheme: dark) {\n"
+    "  .litlib-hero img.logo-light { display: none; }\n"
+    "  .litlib-hero img.logo-dark { display: block; }\n"
+    "}\n"
     ".litlib-hero .description { margin: 0; font-size: 1.2rem; opacity: 0.7; font-weight: 300; line-height: 1.5; }\n"
 )
 
@@ -355,8 +360,8 @@ def _render_fastship_index_md(
         desc_html = html.escape(lead)
         if wd != wl:
             img_block = (
-                f'<picture><source media="(prefers-color-scheme: dark)" srcset="{wd}">'
-                f'<img src="{wl}" alt="{alt}"></picture>'
+                f'<img class="logo-light" src="{wl}" alt="{alt}">\n'
+                f'<img class="logo-dark" src="{wd}" alt="{alt}">'
             )
         else:
             img_block = f'<img src="{wl}" alt="{alt}">'
