@@ -24,6 +24,11 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[docs]"
       - run: litlib docs litlib --out ./ship --build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastship-docs
+          path: ship/_docs
+          retention-days: 3
       - if: ${{ !github.event.repository.private }}
         uses: actions/configure-pages@v5
       - if: ${{ !github.event.repository.private }}
