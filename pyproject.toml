@@ -19,6 +19,7 @@ Repository = "https://github.com/jprothero/litlib"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+docs = ["fastship"]
 solveit = ["dialoghelper"]
 
 [project.scripts]

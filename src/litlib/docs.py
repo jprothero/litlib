@@ -547,6 +547,6 @@ def preview_docs(
         "\n---\n"
         f"*Tip: Inspect one helper with `$_litlib.docs({clean_ns!r}, item='...')`, "
         f"or build full `ship.fast.ai`-style HTML docs with `$_litlib.docs({clean_ns!r}, out_dir='./ship', build=True)` "
-        "(`pip install fastship && cd ship && ship-preview`).*\n"
+        "(`pip install 'litlib[docs]' && cd ship && ship-preview`).*\n"
     )
     return DocsPreview(md_body, title=f"${clean_ns}")

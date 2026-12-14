@@ -401,8 +401,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_docs.add_argument("--out", default=None, help="Output directory for fastship Markdown docs tree (e.g. ./ship)")
     p_docs.add_argument("--spec", default=None, help="Path to auto-synced Markdown spec file (e.g. LITLIB_SPEC.md)")
     p_docs.add_argument("--check", action="store_true", help="Exit non-zero if --spec file is out of sync")
-    p_docs.add_argument("--build", action="store_true", help="Also build HTML site via fastship (requires `pip install fastship`)")
-    p_docs.add_argument("--preview", action="store_true", help="Run `ship-preview` in --out (requires `pip install fastship`)")
+    p_docs.add_argument("--build", action="store_true", help="Also build HTML site via fastship (requires `pip install 'litlib[docs]'`)")
+    p_docs.add_argument("--preview", action="store_true", help="Run `ship-preview` in --out (requires `pip install 'litlib[docs]'`)")
     p_docs.add_argument("--dir", default=".", help="Workspace directory")
 
     p_pub = sub.add_parser(
@@ -596,7 +596,7 @@ def main(argv: list[str] | None = None) -> int:
             if res["fastship_site_dir"]:
                 print(f"  Built fastship HTML site -> {res['fastship_site_dir']}")
             elif res["fastship_missing"]:
-                print("  fastship not installed; run `pip install fastship` then `ship-docs` / `ship-preview` in that folder.")
+                print("  fastship not installed; run `pip install \"litlib[docs]\"` then `ship-docs` / `ship-preview` in that folder.")
             if res["spec"] is not None:
                 spec_in_sync = bool(res["spec"]["in_sync"])
                 status = "in sync" if spec_in_sync else ("DRIFTED" if args.check else "updated")
