@@ -94,6 +94,10 @@ def _reload_submodules() -> None:
         if mod is not None:
             importlib.reload(mod)
 
+    # Evict cached compiled `$` modules so they re-import freshly reloaded classes on next call
+    for mod_name in [m for m in sys.modules if m.startswith("_litlib_compiled_")]:
+        sys.modules.pop(mod_name, None)
+
     _cli = importlib.import_module("litlib.cli")
     _cfg = importlib.import_module("litlib.config")
     _docs = importlib.import_module("litlib.docs")
@@ -117,8 +121,13 @@ def _reload_submodules() -> None:
 def load_ipython_extension(ip: Any) -> LitlibRuntime:
     """Register `$` / `$!` / `$"..."` / `%return` / `%revert` transform, inline runtime, and `&litlib_*` AI tools."""
     global _RELOAD_ON_NEXT_LOAD
-    if _RELOAD_ON_NEXT_LOAD:
+    pending_on_ip = bool(getattr(ip, "_litlib_reload_pending", False))
+    if _RELOAD_ON_NEXT_LOAD or pending_on_ip:
         _RELOAD_ON_NEXT_LOAD = False
+        try:
+            ip._litlib_reload_pending = False
+        except Exception:
+            pass
         _reload_submodules()
 
     # Remove any older copy of our transformer (e.g. after submodule reload) before registering the fresh one
@@ -230,6 +239,10 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
 def unload_ipython_extension(ip: Any) -> None:
     global _RELOAD_ON_NEXT_LOAD
     _RELOAD_ON_NEXT_LOAD = True
+    try:
+        ip._litlib_reload_pending = True
+    except Exception:
+        pass
     for tfs in (getattr(ip, "input_transformers_cleanup", []), getattr(ip, "input_transformers_post", [])):
         tfs[:] = [fn for fn in tfs if getattr(fn, "__name__", "") != "ipython_input_transformer"]
     rt = ip.user_ns.pop("__litlib__", None)
