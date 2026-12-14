@@ -206,7 +206,9 @@ class DialogHelperBridge:
 
     def __init__(self, module: Any | None = None) -> None:
         self._msgid_override: str | None = None
-        if module is not None:
+        if module is False:
+            self._dh = None
+        elif module is not None:
             self._dh = module
         else:
             try:
