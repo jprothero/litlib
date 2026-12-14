@@ -26,6 +26,10 @@ When you're ready to share, **`litlib export`** compiles your notebooks into a s
   <img alt="litlib inline creation, auto-unfold debugging, and namespace search in SolveIt" src="https://raw.githubusercontent.com/jprothero/litlib/main/assets/demo.gif" width="860" />
 </p>
 
+## Quickstart
+
+Run in your SolveIt terminal, then open any dialog in that folder:
+
 ```bash
 pip install litlib          # add "litlib[docs]" for local fastship HTML builds
 litlib init                 # sets up notebooks/ + managed CRAFT.ipynb cells
