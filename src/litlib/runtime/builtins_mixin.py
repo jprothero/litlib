@@ -244,6 +244,22 @@ class _BuiltinsMixin:
             return preview_docs(self.root_dir, ns, notebooks_dir=self.config.notebooks_dir, item=item)
         if cmd == "publish":
             return publish_namespace(self.root_dir, *args, notebooks_dir=self.config.notebooks_dir, **kwargs)
+        if cmd == "mv" and not self.dh.available:
+            src_arg = args[0] if args else kwargs.pop("src")
+            dst_arg = args[1] if len(args) > 1 else kwargs.pop("dst")
+            dry_run = bool(kwargs.pop("dry_run", args[2] if len(args) > 2 else False))
+            force = bool(kwargs.pop("force", args[3] if len(args) > 3 else False))
+            res = move_notebooks(
+                self.root_dir,
+                src_arg,
+                dst_arg,
+                notebooks_dir=self.config.notebooks_dir,
+                dry_run=dry_run,
+                force=force,
+            )
+            if not dry_run and res["moved"]:
+                self.index.refresh()
+            return res
         if cmd in ("extract", "mv"):
             fn = self.aextract if cmd == "extract" else self.amove
             return _run_now(fn(*args, **kwargs))
