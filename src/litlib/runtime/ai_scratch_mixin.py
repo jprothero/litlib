@@ -11,6 +11,8 @@ from .bridge import ActiveFrame, _LitlibAnswer, _LitlibCard, _LitlibPause, _is_i
 
 import ast
 import hashlib
+import json
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -183,7 +185,7 @@ class _AIScratchMixin:
                     anchor = mid
                 if not has_ret:
                     ret_mid = await self.dh.add_msg(
-                        "%return",
+                        "# Bare %return approves & returns the AI reply above (or use `%return <expr>` / `%revert`)\n%return",
                         msg_type="code",
                         msgid=anchor,
                         position="after",
@@ -210,7 +212,7 @@ class _AIScratchMixin:
                     meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": "$?"},
                 )
                 ret_msgid = await self.dh.add_msg(
-                    "%return",
+                    "# Bare %return approves & returns the AI reply above (or use `%return <expr>` / `%revert`)\n%return",
                     msg_type="code",
                     msgid=header_msgid,
                     position="after",
@@ -278,6 +280,65 @@ class _AIScratchMixin:
                 pass
             raise _LitlibPause() from None
         return card
+
+    @staticmethod
+    def _clean_solveit_ai_reply(raw: str) -> str:
+        """Strip SolveIt tool-call / thinking / token-usage metadata blocks from a prompt cell's stored `output`."""
+        txt = str(raw or "")
+        if not txt.strip():
+            return ""
+        # 1. Strip known SolveIt HTML/XML tool-call, thinking, and usage wrapper blocks
+        txt = re.sub(
+            r"<(?:tool_call|tool_use|tool_result|tool|usage|thinking|thought|reasoning|meta)\b[^>]*>[\s\S]*?</(?:tool_call|tool_use|tool_result|tool|usage|thinking|thought|reasoning|meta)>",
+            "",
+            txt,
+            flags=re.IGNORECASE,
+        )
+        txt = re.sub(
+            r"<details\b[^>]*>[\s\S]*?</details>",
+            lambda m: "" if re.search(r"\"(?:toolu_|prompt_tokens|completion_tokens|result|args)\"|tool-usage", m.group(0)) else m.group(0),
+            txt,
+            flags=re.IGNORECASE,
+        )
+        txt = re.sub(r"<!--\s*[\s\S]*?-->", "", txt)
+        # 2. Strip bare top-level SolveIt tool-call / usage JSON objects (skipping fenced code blocks)
+        dec = json.JSONDecoder()
+        out: list[str] = []
+        i = 0
+        n = len(txt)
+        in_fence = False
+        while i < n:
+            at_bol = i == 0 or txt[i - 1] == "\n"
+            if at_bol:
+                ls = txt[i : txt.find("\n", i) if txt.find("\n", i) != -1 else n].lstrip()
+                if ls.startswith(("```", "~~~")):
+                    in_fence = not in_fence
+                if not in_fence and ls.startswith("{"):
+                    brace_pos = txt.find("{", i)
+                    if brace_pos != -1 and txt[i:brace_pos].strip() == "":
+                        try:
+                            obj, end_idx = dec.raw_decode(txt, brace_pos)
+                        except ValueError:
+                            obj = None
+                        if isinstance(obj, dict):
+                            keys = set(obj.keys())
+                            is_tool = ({"id", "name", "args"} <= keys) or ({"name", "result"} <= keys) or ({"id", "name", "result"} <= keys)
+                            is_usage = ("prompt_tokens" in keys) or ({"model", "cost"} <= keys) or ({"total_tokens", "cost"} <= keys)
+                            if is_tool or is_usage:
+                                i = end_idx
+                                if i < n and txt[i] == "\r":
+                                    i += 1
+                                if i < n and txt[i] == "\n":
+                                    i += 1
+                                continue
+            nl = txt.find("\n", i)
+            if nl == -1:
+                out.append(txt[i:])
+                break
+            out.append(txt[i : nl + 1])
+            i = nl + 1
+        cleaned = re.sub(r"\n{3,}", "\n\n", "".join(out)).strip()
+        return cleaned or txt.strip()
 
     @staticmethod
     def _extract_top_level_bound_names(source: str) -> set[str]:

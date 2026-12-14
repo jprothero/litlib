@@ -2278,16 +2278,24 @@ def test_ai_scratchpad_prompt_and_caching(tmp_path: Path) -> None:
     assert prompt_m["content"] == "summarize xs"
     assert [prompt_m["id"]] in dh.run_cells_calls
 
-    # Simulate SolveIt AI answering the prompt cell + user running a temp scratch var inside the frame
-    dh.update_msg(prompt_m["id"], output="List `xs` has 3 integers summing to 6.")
+    # Simulate SolveIt AI answering with raw tool-call JSON + usage JSON (just like live SolveIt prompt outputs!)
+    dh.update_msg(
+        prompt_m["id"],
+        output=(
+            '{\n  "id": "toolu_01ABC",\n  "name": "py",\n  "args": {"code": "xs"},\n  "result": "[1, 2, 3]"\n}\n'
+            "List `xs` has 3 integers summing to 6.\n\n"
+            '{"model":"claude-opus","prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"cost":0.001}\n'
+        ),
+    )
     ip.user_ns["temp_debug"] = 999
     assert ip.user_ns["xs"] == [1, 2, 3]  # live parent RAM visible inside scratchpad!
 
-    # 2. Bare `%return` approves & returns the AI Markdown reply, caches by `(context_hash, prompt)`,
-    #    folds the frame out of the dialog, and cleans up `temp_debug`!
-    ret_m = next(m for m in dh.msgs if m["content"].strip() == "%return")
+    # 2. Bare `%return` approves & returns the cleaned AI Markdown reply (stripping tool-call & usage JSON!),
+    #    caches by `(context_hash, prompt)`, folds the frame out of the dialog, and cleans up `temp_debug`!
+    ret_m = next(m for m in dh.msgs if any(ln.strip() == "%return" for ln in m["content"].splitlines()))
+    assert "# Bare %return" in ret_m["content"]
     dh.current_id = ret_m["id"]
-    out = ip.run_cell("%return")
+    out = ip.run_cell(ret_m["content"])
     assert str(out) == "List `xs` has 3 integers summing to 6."
     assert "temp_debug" not in ip.user_ns  # temp var did NOT leak!
     assert str(ip.user_ns["ans"]) == "List `xs` has 3 integers summing to 6."
@@ -2310,7 +2318,7 @@ def test_ai_scratchpad_prompt_and_caching(tmp_path: Path) -> None:
     assert len(rt._frame_stack) == 1
     assert len(dh.run_cells_calls) == run_calls_before  # did NOT auto-burn an LLM call!
     reopened_prompt = next(m for m in dh.msgs if m.get("msg_type") == "prompt")
-    assert reopened_prompt["output"] == "List `xs` has 3 integers summing to 6."  # prior AI reply preserved!
+    assert "List `xs` has 3 integers summing to 6." in reopened_prompt["output"]  # prior AI reply preserved!
     # `%revert` closes the reopened scratchpad cleanly without disturbing the cache!
     ip.run_cell("%revert")
     assert len(rt._frame_stack) == 0
@@ -2328,7 +2336,7 @@ def test_ai_scratchpad_prompt_and_caching(tmp_path: Path) -> None:
     # Run the exported cell first (seeing parent `xs`), then the unexported scratch cell (which creates `scratch_only` & rebinds `xs`)
     ip.run_cell("#| export\ntotal = sum(xs)\ndef doubled_total():\n    return total * 2")
     ip.run_cell("scratch_only = 999\nxs = ['rebound_in_scratch']")
-    ret_m2 = next(m for m in dh.msgs if m["content"].strip() == "%return")
+    ret_m2 = next(m for m in dh.msgs if any(ln.strip() == "%return" for ln in m["content"].splitlines()))
     dh.update_msg(ret_m2["id"], content="%return {'count': 3, 'sum': 6}")
     dh.current_id = ret_m2["id"]
     assert ip.run_cell("%return {'count': 3, 'sum': 6}") == {"count": 3, "sum": 6}

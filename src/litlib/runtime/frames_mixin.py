@@ -377,7 +377,7 @@ class _FramesMixin:
             if mid == curr_mid:
                 if include_all_inserted:
                     end_idx = max(end_idx, i)
-                elif all_msgs[i].get("content", "").lstrip().startswith("%return"):
+                elif any(parse_return_line(ln) is not None for ln in str(all_msgs[i].get("content") or "").splitlines()):
                     end_idx = i
                     break
 
@@ -422,7 +422,7 @@ class _FramesMixin:
                 ai_reply = ""
                 for m in reversed(to_save):
                     if m.get("msg_type") == "prompt" and str(m.get("output") or "").strip():
-                        ai_reply = str(m["output"]).strip()
+                        ai_reply = self._clean_solveit_ai_reply(str(m["output"]))
                         break
                 eff_value = _LitlibAnswer(ai_reply, cached=False, cache_key=frame.ai_cache_key)
 
