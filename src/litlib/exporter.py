@@ -2,8 +2,11 @@
 
 Generates clean, zero-`litlib`-dependency Python packages from `notebooks/<namespace>/**/*.ipynb`:
 - Function `$` notebooks -> top-level `def <name>(<params>) -> <ret>:` with hoisted imports/helpers.
-- Class / symbol `$` notebooks (0-arg, `%return <HoistedSymbol>`) -> top-level `class <Symbol>:` (no wrapper).
-- Internal `$` / `$.` / `$..` calls -> idiomatic relative Python imports (`from .scale import scale`).
+- Class / constant / multi-symbol `$` notebooks (0-arg, `%return Sym` or `%return (Sym1, Sym2, ...)`) ->
+  top-level module definitions with NO wrapper function, rewriting callers' `$pkg.Sym()` / `A, B = $.mod()`
+  into clean PEP 328 relative imports (`from .mod import A, B`).
+- Optional `__init__.ipynb` inside a package folder controls that package's `__init__.py` exports cleanly.
+- Subpackages exporting `main` automatically receive a thin `__main__.py` so `python -m <pkg>.<subpkg>` works.
 - Safe target-repo overwrites: stamps generated `.py` files with `AUTO_EXPORT_MARKER` and never clobbers
   hand-maintained files (`README.md`, `LICENSE`, `.github/`, existing `pyproject.toml`, or unstamped `.py`).
 """
@@ -11,6 +14,7 @@ Generates clean, zero-`litlib`-dependency Python packages from `notebooks/<names
 from __future__ import annotations
 
 import ast
+import re
 import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +23,7 @@ from typing import Any
 from litlib.resolver import (
     _EXPORT_DIRECTIVE,
     _FUTURE_OR_STAR_IMPORT,
+    _assigned_names_in_stmt,
     _cell_is_exported,
     _cell_is_prompt,
     _cell_is_skipped,
@@ -28,6 +33,7 @@ from litlib.resolver import (
     extract_notebook_signature,
     iter_prefix_notebooks,
     notebook_to_messages,
+    notebooks_root,
     read_notebook,
     resolve_notebook_path,
 )
@@ -40,9 +46,15 @@ from litlib.transform import (
     _strip_call_arg_annotations,
     parse_inputs_cell,
     parse_return_line,
+    transform_source,
 )
 
 AUTO_EXPORT_MARKER = "# Auto-exported by litlib"
+
+_UNPACK_DOLLAR_RE = re.compile(
+    r"^(?P<targets>[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*=\s*"
+    r"\$!?(?P<ref>\.*[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\(\s*\)\s*(?:#.*)?$"
+)
 
 
 @dataclass
@@ -50,16 +62,17 @@ class _NotebookPlan:
     call_name: str
     rel_nb_path: str
     nb_path: Path
-    module_parts: tuple[str, ...]  # e.g. ("toy", "scale") or ("toy", "sub", "deep")
-    primary_symbol: str  # e.g. "scale" or "RunningStats"
-    is_symbol_module: bool  # True for 0-arg `%return <HoistedSymbol>` notebooks
+    module_parts: tuple[str, ...]  # e.g. ("toy", "scale") or ("litlib", "config", "LitlibConfig")
+    exported_symbols: tuple[str, ...]  # e.g. ("scale",) or ("ParamSpec", "ParsedInputs", "ParsedReturn")
+    is_symbol_module: bool  # True for 0-arg `%return Sym` or `%return (Sym1, Sym2, ...)` notebooks
     docstring: str
     parsed_inputs: ParsedInputs | None
     return_type: str | None
-    future_imports: list[str] = field(default_factory=list)
-    hoisted_blocks: list[str] = field(default_factory=list)
-    body_blocks: list[str] = field(default_factory=list)
     referenced_callees: set[str] = field(default_factory=set)
+
+    @property
+    def primary_symbol(self) -> str:
+        return self.exported_symbols[0]
 
 
 def _first_markdown_doc(nb: Any) -> str:
@@ -82,8 +95,12 @@ def _format_docstring(text: str) -> str:
     return f'"""\n{clean}\n"""'
 
 
-def _relative_import_stmt(caller_mod_parts: tuple[str, ...], callee_mod_parts: tuple[str, ...], symbol: str, alias: str | None = None) -> str:
-    """Build a PEP 328 relative import from `caller_mod_parts` to `callee_mod_parts.symbol`."""
+def _relative_import_stmt(
+    caller_mod_parts: tuple[str, ...],
+    callee_mod_parts: tuple[str, ...],
+    symbols: list[tuple[str, str | None]],
+) -> str:
+    """Build a PEP 328 relative import from `caller_mod_parts` to `callee_mod_parts` for `[(sym, alias), ...]`."""
     caller_pkg = caller_mod_parts[:-1]
     common = 0
     for a, b in zip(caller_pkg, callee_mod_parts, strict=False):
@@ -93,8 +110,8 @@ def _relative_import_stmt(caller_mod_parts: tuple[str, ...], callee_mod_parts: t
             break
     dots = "." * (len(caller_pkg) - common + 1)
     tail = ".".join(callee_mod_parts[common:])
-    as_part = f" as {alias}" if (alias and alias != symbol) else ""
-    return f"from {dots}{tail} import {symbol}{as_part}"
+    spec_parts = [f"{sym} as {alias}" if (alias and alias != sym) else sym for sym, alias in symbols]
+    return f"from {dots}{tail} import {', '.join(spec_parts)}"
 
 
 def _rewrite_dollar_to_python(
@@ -107,7 +124,7 @@ def _rewrite_dollar_to_python(
     root_dir: Path,
     notebooks_dir: str,
     symbol_aliases: dict[str, str],
-    used_callees: set[str],
+    direct_imports: dict[str, list[tuple[str, str | None]]],
 ) -> str:
     """Token-safely rewrite `$` / `$.` / `$..` calls into standalone Python calls/symbols."""
     out: list[str] = []
@@ -133,7 +150,6 @@ def _rewrite_dollar_to_python(
             continue
 
         j = i + 1
-        # Ignore bare `$"..."` / `$?"..."` (leave untouched if somehow present)
         if j < n and code[j] in ("'", '"', "?"):
             out.append(ch)
             i += 1
@@ -172,8 +188,12 @@ def _rewrite_dollar_to_python(
                         f"Cannot export `${caller_call_name}`: referenced sub-notebook `${target_name}` does not exist."
                     )
                 callee = plans[target_name]
-                used_callees.add(target_name)
                 py_ident = symbol_aliases[target_name]
+                if target_name != caller_call_name:
+                    pair = (callee.primary_symbol, None if py_ident == callee.primary_symbol else py_ident)
+                    lst = direct_imports.setdefault(target_name, [])
+                    if pair not in lst:
+                        lst.append(pair)
 
                 inner_raw = code[ws + 1 : close_idx]
                 inner_clean, _, _ = _strip_call_arg_annotations(inner_raw)
@@ -186,10 +206,9 @@ def _rewrite_dollar_to_python(
                     root_dir=root_dir,
                     notebooks_dir=notebooks_dir,
                     symbol_aliases=symbol_aliases,
-                    used_callees=used_callees,
+                    direct_imports=direct_imports,
                 ).strip()
 
-                # Skip optional trailing `-> ReturnType` right after `$fn(...)`
                 next_idx = close_idx + 1
                 ret_ws = next_idx
                 while ret_ws < n and code[ret_ws] in (" ", "\t"):
@@ -199,7 +218,6 @@ def _rewrite_dollar_to_python(
                     if scanned_rt:
                         next_idx = rt_end
 
-                # Pure-`$` 0-arg symbol notebook (`RunningStats = $toy.RunningStats()`): emit `RunningStats` directly!
                 if callee.is_symbol_module and not inner_rw:
                     out.append(py_ident)
                 else:
@@ -212,34 +230,141 @@ def _rewrite_dollar_to_python(
     return "".join(out)
 
 
-def _extract_single_returned_name(body_blocks: list[str]) -> str | None:
-    """If `body_blocks` is solely `return <Ident>` (or `return (<Ident>)`), return `<Ident>`, else `None`."""
-    joined = "\n".join(body_blocks).strip()
+def _rewrite_unpack_imports(
+    block: str,
+    *,
+    caller_nb_path: Path,
+    caller_call_name: str,
+    namespace: str,
+    plans: dict[str, _NotebookPlan],
+    root_dir: Path,
+    notebooks_dir: str,
+    direct_imports: dict[str, list[tuple[str, str | None]]],
+) -> str:
+    """Turn top-level `A, B = $.mod()` (calling a 0-arg symbol-bundle notebook) straight into relative imports."""
+    ns_prefix = f"{namespace}."
+    kept_lines: list[str] = []
+    for ln in block.splitlines():
+        if ln != ln.lstrip():  # only top-level unindented bindings
+            kept_lines.append(ln)
+            continue
+        m = _UNPACK_DOLLAR_RE.match(ln.strip())
+        if not m:
+            kept_lines.append(ln)
+            continue
+        raw_ref = m.group("ref")
+        targets = [t.strip() for t in m.group("targets").split(",") if t.strip()]
+        try:
+            _, target_name = resolve_notebook_path(
+                raw_ref, root_dir, notebooks_dir=notebooks_dir, current_dialog=caller_nb_path
+            )
+        except ValueError:
+            kept_lines.append(ln)
+            continue
+        if (target_name != namespace and not target_name.startswith(ns_prefix)) or target_name not in plans:
+            kept_lines.append(ln)
+            continue
+        callee = plans[target_name]
+        if not callee.is_symbol_module or len(targets) != len(callee.exported_symbols):
+            kept_lines.append(ln)
+            continue
+        if target_name != caller_call_name:
+            lst = direct_imports.setdefault(target_name, [])
+            for tgt, sym in zip(targets, callee.exported_symbols, strict=True):
+                if tgt == "_":
+                    continue
+                pair = (sym, None if tgt == sym else tgt)
+                if pair not in lst:
+                    lst.append(pair)
+        # Statement is completely replaced by the relative import!
+    return "\n".join(kept_lines).strip()
+
+
+def _is_declarative_mod_stmt(stmt: ast.stmt) -> bool:
+    """Return True if `stmt` is a declarative module-level definition (import, `$` unpack, class, def, constant/type)."""
+    if isinstance(stmt, (ast.Import, ast.ImportFrom, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+        return True
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+        return True  # module docstring
+    if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call):
+        fn = stmt.value.func
+        if (
+            isinstance(fn, ast.Attribute)
+            and isinstance(fn.value, ast.Name)
+            and fn.value.id == "__litlib__"
+            and fn.attr == "call"
+        ):
+            return True  # `$` import/unpack binding (`A, b = $.mod()`)
+    if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+        names = _assigned_names_in_stmt(stmt)
+        if not names:
+            return False
+        # Allow constants (`ALL_CAPS`, `_PRIVATE_CONST`), type aliases (`PascalCase`), or pure constant/literal bindings
+        return all(nm.isupper() or nm.startswith("_") or nm[0].isupper() for nm in names)
+    return False
+
+
+def _strip_final_return(blocks: list[str]) -> list[str]:
+    """Strip the final top-level `return ...` statement from a symbol module's blocks."""
+    joined = "\n\n".join(b for b in blocks if b.strip()).strip()
     if not joined:
-        return None
+        return []
     try:
         tree = ast.parse(joined)
     except SyntaxError:
-        return None
-    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.Return):
-        return None
-    val = tree.body[0].value
+        return blocks
+    if not tree.body or not isinstance(tree.body[-1], ast.Return):
+        return blocks
+    lines = joined.splitlines()
+    start_lno = getattr(tree.body[-1], "lineno", len(lines))
+    trimmed = "\n".join(lines[: start_lno - 1]).strip()
+    return [trimmed] if trimmed else []
+
+
+def _extract_returned_symbols(blocks: list[str]) -> tuple[tuple[str, ...] | None, list[str]]:
+    """Inspect whether a 0-arg notebook is a declarative symbol/class/constant bundle ending in `return Sym` / `return (S1, S2)`.
+
+    Imperative 0-arg functions (e.g. `p = ArgumentParser(); p.add_argument(...); return p`) stay normal `def fn():` functions!
+    Returns `(returned_names | None, blocks_without_final_return)`.
+    """
+    joined = "\n\n".join(b for b in blocks if b.strip()).strip()
+    if not joined:
+        return None, blocks
+    try:
+        tree = ast.parse(joined)
+    except SyntaxError:
+        return None, blocks
+    if not tree.body or not isinstance(tree.body[-1], ast.Return):
+        return None, blocks
+    if not all(_is_declarative_mod_stmt(stmt) for stmt in tree.body[:-1]):
+        return None, blocks
+    ret_stmt = tree.body[-1]
+    val = ret_stmt.value
+    names: list[str] = []
     if isinstance(val, ast.Name):
-        return val.id
-    return None
+        names = [val.id]
+    elif isinstance(val, ast.Tuple) and val.elts and all(isinstance(e, ast.Name) for e in val.elts):
+        names = [e.id for e in val.elts if isinstance(e, ast.Name)]
+    else:
+        return None, blocks
 
+    defined: set[str] = set()
+    for stmt in tree.body[:-1]:
+        if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            defined.add(stmt.name)
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            for alias in stmt.names:
+                defined.add(alias.asname or alias.name.split(".", 1)[0])
+        else:
+            defined.update(_assigned_names_in_stmt(stmt))
 
-def _hoisted_defined_names(hoisted_blocks: list[str]) -> set[str]:
-    names: set[str] = set()
-    for blk in hoisted_blocks:
-        try:
-            tree = ast.parse(blk)
-        except SyntaxError:
-            continue
-        for stmt in tree.body:
-            if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                names.add(stmt.name)
-    return names
+    if not all(nm in defined for nm in names):
+        return None, blocks
+
+    lines = joined.splitlines()
+    start_lno = getattr(ret_stmt, "lineno", len(lines))
+    trimmed = "\n".join(lines[: start_lno - 1]).strip()
+    return tuple(names), ([trimmed] if trimmed else [])
 
 
 def _strip_self_assign_noop(block_code: str, imported_names: set[str]) -> str:
@@ -276,7 +401,7 @@ def _extract_raw_blocks(
     nb: Any,
     parsed_in: ParsedInputs | None,
 ) -> tuple[list[str], list[str], list[str]]:
-    """Return `(future_imports, raw_code_blocks, return_exprs_already_rewritten_blocks)` for export."""
+    """Return `(future_imports, raw_code_blocks, param_names)` for export."""
     code_cells = [
         (idx, c)
         for idx, c in enumerate(nb.cells)
@@ -354,6 +479,20 @@ def _is_auto_exported(path: Path) -> bool:
         return False
 
 
+def _build_symbol_aliases(cname: str, plan: _NotebookPlan, plans: dict[str, _NotebookPlan]) -> dict[str, str]:
+    sym_counts: dict[str, int] = {}
+    for other in plans.values():
+        sym_counts[other.primary_symbol] = sym_counts.get(other.primary_symbol, 0) + 1
+    aliases: dict[str, str] = {}
+    for ocname, other in plans.items():
+        sym = other.primary_symbol
+        if sym_counts[sym] > 1 or (ocname != cname and sym in plan.exported_symbols):
+            aliases[ocname] = "_".join(other.module_parts[1:] or other.module_parts)
+        else:
+            aliases[ocname] = sym
+    return aliases
+
+
 def export_namespace(
     root_dir: Path | str,
     namespace: str,
@@ -376,7 +515,7 @@ def export_namespace(
     if not nb_paths:
         raise FileNotFoundError(f"No public notebooks found under {notebooks_dir}/{clean_ns.replace('.', '/')}/")
 
-    # Pass 1: inspect every notebook to classify symbol modules (`class RunningStats`) vs function modules (`def scale`)
+    # Pass 1: inspect every notebook to classify symbol/bundle modules vs function modules
     plans: dict[str, _NotebookPlan] = {}
     raw_blocks_by_nb: dict[str, tuple[list[str], list[str], list[str]]] = {}
     for p in nb_paths:
@@ -388,71 +527,41 @@ def export_namespace(
         futs, raw_blks, param_names = _extract_raw_blocks(nb, parsed_in)
         raw_blocks_by_nb[cname] = (futs, raw_blks, param_names)
 
-        # Preliminary classification using dummy placeholder for `$` calls so AST parses cleanly
-        forbidden = set(param_names)
-        prelim_hoisted: list[str] = []
-        prelim_body: list[str] = []
-        for blk in raw_blks:
-            # Replace `$...(...)` with dummy `_call(...)` only for structural hoist classification
-            from litlib.transform import transform_source
+        ast_safe_blks = [transform_source(blk, strip_edit=True) for blk in raw_blks]
+        ret_syms, _ = _extract_returned_symbols(ast_safe_blks)
+        is_symbol_mod = (not parsed_in or not parsed_in.params) and ret_syms is not None
 
-            blk_ast_safe = transform_source(blk, strip_edit=True)
-            _, h_stmts, b_stmts, newly = _split_hoistable_block(blk_ast_safe, forbidden)
-            prelim_hoisted.extend(h_stmts)
-            prelim_body.extend(b_stmts)
-            forbidden.update(newly)
-
-        hoisted_defs = _hoisted_defined_names(prelim_hoisted)
-        ret_sym = _extract_single_returned_name(prelim_body)
-        is_symbol_mod = (
-            (not parsed_in or not parsed_in.params)
-            and ret_sym is not None
-            and ret_sym in hoisted_defs
-        )
-
-        # Derive package-relative module parts (rooted at `pkg_name`)
         if cname == clean_ns:
             mod_parts = (pkg_name,)
         else:
             suffix_parts = cname[len(clean_ns) + 1 :].split(".")
             mod_parts = (pkg_name, *suffix_parts)
 
-        primary = ret_sym if (is_symbol_mod and ret_sym) else mod_parts[-1]
+        exported_syms = ret_syms if (is_symbol_mod and ret_syms) else (mod_parts[-1],)
         plans[cname] = _NotebookPlan(
             call_name=cname,
             rel_nb_path=rel_nb,
             nb_path=p,
             module_parts=mod_parts,
-            primary_symbol=primary,
+            exported_symbols=exported_syms,
             is_symbol_module=is_symbol_mod,
             docstring=doc,
             parsed_inputs=parsed_in,
             return_type=ret_type,
         )
 
-    # Pass 2: rewrite `$` calls into standalone Python + relative imports and build module sources
+    # Pass 2: rewrite `$` calls into standalone Python + PEP 328 relative imports and build module sources
     generated_files: dict[Path, str] = {}
     pkg_root = out / "src" / pkg_name
 
-    # Build disambiguated local alias map for callees per caller
     for cname, plan in sorted(plans.items()):
         futs, raw_blks, param_names = raw_blocks_by_nb[cname]
-        # Disambiguate callee symbols if two different modules share the same primary symbol name
-        sym_counts: dict[str, int] = {}
-        for other in plans.values():
-            sym_counts[other.primary_symbol] = sym_counts.get(other.primary_symbol, 0) + 1
-        aliases: dict[str, str] = {}
-        for ocname, other in plans.items():
-            sym = other.primary_symbol
-            if sym_counts[sym] > 1 or (ocname != cname and sym == plan.primary_symbol):
-                aliases[ocname] = "_".join(other.module_parts[1:] or other.module_parts)
-            else:
-                aliases[ocname] = sym
+        aliases = _build_symbol_aliases(cname, plan, plans)
+        direct_imports: dict[str, list[tuple[str, str | None]]] = {}
 
-        used_callees: set[str] = set()
         rewritten_blks: list[str] = []
         for blk in raw_blks:
-            rw = _rewrite_dollar_to_python(
+            blk_unpacked = _rewrite_unpack_imports(
                 blk,
                 caller_nb_path=plan.nb_path,
                 caller_call_name=cname,
@@ -460,46 +569,73 @@ def export_namespace(
                 plans=plans,
                 root_dir=root,
                 notebooks_dir=notebooks_dir,
+                direct_imports=direct_imports,
+            )
+            if not blk_unpacked:
+                continue
+            rw = _rewrite_dollar_to_python(
+                blk_unpacked,
+                caller_nb_path=plan.nb_path,
+                caller_call_name=cname,
+                namespace=clean_ns,
+                plans=plans,
+                root_dir=root,
+                notebooks_dir=notebooks_dir,
                 symbol_aliases=aliases,
-                used_callees=used_callees,
+                direct_imports=direct_imports,
             )
             rewritten_blks.append(rw)
 
-        imported_ident_set = {aliases[c] for c in used_callees if c != cname}
-        forbidden = set(param_names)
-        all_futures = list(futs)
-        hoisted_blocks: list[str] = []
-        body_blocks: list[str] = []
-        for blk in rewritten_blks:
-            blk_clean = _strip_self_assign_noop(blk, imported_ident_set)
-            if not blk_clean:
-                continue
-            b_futs, b_hoists, b_stmts, newly = _split_hoistable_block(blk_clean, forbidden)
-            all_futures.extend(b_futs)
-            hoisted_blocks.extend(b_hoists)
-            body_blocks.extend(b_stmts)
-            forbidden.update(newly)
-
-        plan.referenced_callees = used_callees - {cname}
+        imported_ident_set = {
+            (alias or sym) for pairs in direct_imports.values() for sym, alias in pairs
+        }
+        plan.referenced_callees = set(direct_imports.keys()) - {cname}
         rel_imports = sorted(
-            _relative_import_stmt(plan.module_parts, plans[c].module_parts, plans[c].primary_symbol, aliases[c])
+            _relative_import_stmt(plan.module_parts, plans[c].module_parts, sorted(direct_imports[c]))
             for c in plan.referenced_callees
+            if direct_imports.get(c)
         )
 
-        # Assemble clean standalone `.py` file
         header = f"{AUTO_EXPORT_MARKER} from {plan.rel_nb_path} — do not edit by hand"
         sections: list[str] = [header]
-        if plan.is_symbol_module and plan.docstring:
-            sections.append(_format_docstring(plan.docstring))
-        dedup_futures = list(dict.fromkeys(all_futures))
-        if dedup_futures:
-            sections.append("\n".join(dedup_futures))
-        if rel_imports:
-            sections.append("\n".join(rel_imports))
-        if hoisted_blocks:
-            sections.append("\n\n".join(hoisted_blocks))
+        dedup_futures = list(dict.fromkeys(futs))
 
-        if not plan.is_symbol_module:
+        if plan.is_symbol_module:
+            if plan.docstring:
+                sections.append(_format_docstring(plan.docstring))
+            if dedup_futures:
+                sections.append("\n".join(dedup_futures))
+            if rel_imports:
+                sections.append("\n".join(rel_imports))
+            cleaned_blks = [
+                c_blk for blk in rewritten_blks if (c_blk := _strip_self_assign_noop(blk, imported_ident_set))
+            ]
+            mod_body_blks = _strip_final_return(cleaned_blks)
+            if mod_body_blks:
+                sections.append("\n\n".join(mod_body_blks))
+        else:
+            forbidden = set(param_names)
+            all_futures = list(dedup_futures)
+            hoisted_blocks: list[str] = []
+            body_blocks: list[str] = []
+            for blk in rewritten_blks:
+                blk_clean = _strip_self_assign_noop(blk, imported_ident_set)
+                if not blk_clean:
+                    continue
+                b_futs, b_hoists, b_stmts, newly = _split_hoistable_block(blk_clean, forbidden)
+                all_futures.extend(b_futs)
+                hoisted_blocks.extend(b_hoists)
+                body_blocks.extend(b_stmts)
+                forbidden.update(newly)
+
+            dedup_all_futs = list(dict.fromkeys(all_futures))
+            if dedup_all_futs:
+                sections.append("\n".join(dedup_all_futs))
+            if rel_imports:
+                sections.append("\n".join(rel_imports))
+            if hoisted_blocks:
+                sections.append("\n\n".join(hoisted_blocks))
+
             params_list = [p.format_param() for p in (plan.parsed_inputs.params if plan.parsed_inputs else ())]
             ret_ann = f" -> {plan.return_type}" if plan.return_type else ""
             fn_sig = f"def {plan.primary_symbol}({', '.join(params_list)}){ret_ann}:"
@@ -513,17 +649,16 @@ def export_namespace(
             fn_code = fn_sig + "\n" + textwrap.indent("\n".join(fn_lines), "    ")
             sections.append(fn_code)
 
-        sections.append(f'__all__ = ["{plan.primary_symbol}"]')
+        sections.append(f"__all__ = {list(plan.exported_symbols)!r}")
         py_src = "\n\n".join(s for s in sections if s).rstrip() + "\n"
 
         rel_py = Path(*plan.module_parts[1:]).with_suffix(".py") if len(plan.module_parts) > 1 else Path(f"{pkg_name}.py")
         target_py = pkg_root / rel_py
-        # Validate syntax BEFORE touching disk!
         compile(py_src, str(target_py), "exec")
         generated_files[target_py] = py_src
 
-    # Pass 3: generate `__init__.py` for `pkg_root` and every exported subpackage directory
-    pkg_dirs: dict[Path, tuple[list[tuple[str, str]], set[str]]] = {pkg_root: ([], set())}
+    # Pass 3: generate `__init__.py` (using optional `__init__.ipynb` if present!) + `__main__.py` if `main` exported
+    pkg_dirs: dict[Path, tuple[list[tuple[str, tuple[str, ...]]], set[str]]] = {pkg_root: ([], set())}
     for plan in sorted(plans.values(), key=lambda x: x.module_parts):
         if len(plan.module_parts) == 1:
             continue
@@ -532,23 +667,103 @@ def export_namespace(
             pkg_dirs.setdefault(cur_dir, ([], set()))[1].add(sub)
             cur_dir = cur_dir / sub
             pkg_dirs.setdefault(cur_dir, ([], set()))
-        pkg_dirs.setdefault(cur_dir, ([], set()))[0].append((plan.module_parts[-1], plan.primary_symbol))
+        pkg_dirs.setdefault(cur_dir, ([], set()))[0].append((plan.module_parts[-1], plan.exported_symbols))
 
+    nb_ns_root = notebooks_root(root, notebooks_dir).joinpath(*clean_ns.split("."))
     for pdir, (mod_syms, subpkgs) in sorted(pkg_dirs.items()):
+        rel_sub = pdir.relative_to(pkg_root)
+        custom_init_nb = nb_ns_root / rel_sub / "__init__.ipynb" if rel_sub.parts else nb_ns_root / "__init__.ipynb"
         init_path = pdir / "__init__.py"
-        lines = [f"{AUTO_EXPORT_MARKER} — do not edit by hand", ""]
-        all_names: list[str] = []
-        for mod_stem, sym in sorted(mod_syms):
-            lines.append(f"from .{mod_stem} import {sym}")
-            all_names.append(sym)
-        for sub in sorted(subpkgs):
-            lines.append(f"from . import {sub}")
-            all_names.append(sub)
-        lines.append("")
-        lines.append(f"__all__ = {all_names!r}")
-        init_src = "\n".join(lines).rstrip() + "\n"
+        exported_in_dir: set[str] = set()
+
+        if custom_init_nb.is_file():
+            init_nb = read_notebook(custom_init_nb)
+            init_doc = _first_markdown_doc(init_nb)
+            i_futs, i_blks, _ = _extract_raw_blocks(init_nb, None)
+            pkg_parts = (pkg_name, *rel_sub.parts, "__init__")
+            init_plan = _NotebookPlan(
+                call_name=".".join(pkg_parts),
+                rel_nb_path=custom_init_nb.resolve().relative_to(root).as_posix(),
+                nb_path=custom_init_nb,
+                module_parts=pkg_parts,
+                exported_symbols=(),
+                is_symbol_module=True,
+                docstring=init_doc,
+                parsed_inputs=None,
+                return_type=None,
+            )
+            i_aliases = _build_symbol_aliases(init_plan.call_name, init_plan, plans)
+            i_imports: dict[str, list[tuple[str, str | None]]] = {}
+            i_rw: list[str] = []
+            for blk in i_blks:
+                blk_u = _rewrite_unpack_imports(
+                    blk,
+                    caller_nb_path=custom_init_nb,
+                    caller_call_name=init_plan.call_name,
+                    namespace=clean_ns,
+                    plans=plans,
+                    root_dir=root,
+                    notebooks_dir=notebooks_dir,
+                    direct_imports=i_imports,
+                )
+                if not blk_u:
+                    continue
+                i_rw.append(
+                    _rewrite_dollar_to_python(
+                        blk_u,
+                        caller_nb_path=custom_init_nb,
+                        caller_call_name=init_plan.call_name,
+                        namespace=clean_ns,
+                        plans=plans,
+                        root_dir=root,
+                        notebooks_dir=notebooks_dir,
+                        symbol_aliases=i_aliases,
+                        direct_imports=i_imports,
+                    )
+                )
+            i_rel_imports = sorted(
+                _relative_import_stmt(pkg_parts, plans[c].module_parts, sorted(i_imports[c]))
+                for c in i_imports
+                if i_imports.get(c)
+            )
+            i_sections: list[str] = [f"{AUTO_EXPORT_MARKER} from {init_plan.rel_nb_path} — do not edit by hand"]
+            if init_doc:
+                i_sections.append(_format_docstring(init_doc))
+            if i_futs:
+                i_sections.append("\n".join(dict.fromkeys(i_futs)))
+            if i_rel_imports:
+                i_sections.append("\n".join(i_rel_imports))
+            if i_rw:
+                i_sections.append("\n\n".join(i_rw))
+            init_src = "\n\n".join(s for s in i_sections if s).rstrip() + "\n"
+            exported_in_dir.update(sym for _, syms in mod_syms for sym in syms)
+        else:
+            lines = [f"{AUTO_EXPORT_MARKER} — do not edit by hand", ""]
+            all_names: list[str] = []
+            for mod_stem, syms in sorted(mod_syms):
+                lines.append(f"from .{mod_stem} import {', '.join(syms)}")
+                all_names.extend(syms)
+                exported_in_dir.update(syms)
+            for sub in sorted(subpkgs):
+                lines.append(f"from . import {sub}")
+                all_names.append(sub)
+            lines.append("")
+            lines.append(f"__all__ = {all_names!r}")
+            init_src = "\n".join(lines).rstrip() + "\n"
+
         compile(init_src, str(init_path), "exec")
         generated_files[init_path] = init_src
+
+        if "main" in exported_in_dir and rel_sub.parts:
+            main_path = pdir / "__main__.py"
+            main_src = (
+                f"{AUTO_EXPORT_MARKER} — do not edit by hand\n\n"
+                "from . import main\n\n"
+                'if __name__ == "__main__":\n'
+                "    raise SystemExit(main())\n"
+            )
+            compile(main_src, str(main_path), "exec")
+            generated_files[main_path] = main_src
 
     # Safety check: refuse to overwrite hand-written `.py` files lacking `AUTO_EXPORT_MARKER` unless `force=True`
     if not force:
@@ -558,7 +773,6 @@ def export_namespace(
                     f"Refusing to overwrite hand-maintained file {fpath} (pass force=True / --force to overwrite)."
                 )
 
-    # Identify stale auto-exported `.py` files under `pkg_root` to prune cleanly
     pruned: list[str] = []
     if pkg_root.is_dir():
         for existing_py in sorted(pkg_root.rglob("*.py")):
@@ -593,6 +807,7 @@ def export_namespace(
         "modules": {
             cname: {
                 "symbol": p.primary_symbol,
+                "symbols": list(p.exported_symbols),
                 "kind": "symbol" if p.is_symbol_module else "function",
                 "callees": sorted(p.referenced_callees),
             }

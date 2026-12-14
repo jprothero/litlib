@@ -2535,6 +2535,55 @@ def test_publish_and_builtin_litlib_commands(tmp_path: Path) -> None:
     unload_ipython_extension(ip)
 
 
+def test_selfhost_fixed_point_and_spec_sync(tmp_path: Path) -> None:
+    """When `notebooks/litlib/` is present, Stage-1 == Stage-2 export fixed point & auto-synced `LITLIB_SPEC.md` hold."""
+    import os
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parent.parent
+    selfhost_dir = repo_root / "notebooks" / "litlib"
+    if not (selfhost_dir / "config" / "LitlibConfig.ipynb").is_file():
+        pytest.skip("Self-hosted notebooks/litlib/ not present on this branch")
+
+    # 1. Auto-synced `LITLIB_SPEC.md` drift check passes!
+    spec_path = repo_root / "LITLIB_SPEC.md"
+    assert cli_main(["docs", "litlib", "--spec", str(spec_path), "--check", "--dir", str(repo_root)]) == 0
+
+    # 2. Stage-1 export from current `litlib` -> Stage-2 export from Stage-1 itself (exact byte-for-byte fixed point!)
+    stage1 = tmp_path / "stage1"
+    stage2 = tmp_path / "stage2"
+    assert cli_main(["export", "litlib", "--out", str(stage1), "--force", "--dir", str(repo_root)]) == 0
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(stage1 / "src")
+    subprocess.run(
+        [sys.executable, "-m", "litlib.cli", "export", "litlib", "--out", str(stage2), "--force", "--dir", str(repo_root)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    s1_files = sorted(p.relative_to(stage1 / "src").as_posix() for p in (stage1 / "src").rglob("*.py"))
+    s2_files = sorted(p.relative_to(stage2 / "src").as_posix() for p in (stage2 / "src").rglob("*.py"))
+    assert s1_files == s2_files and len(s1_files) >= 30
+    for rel in s1_files:
+        assert (stage1 / "src" / rel).read_bytes() == (stage2 / "src" / rel).read_bytes(), f"Stage-1 != Stage-2 on {rel}"
+
+    # 3. Stage-1 also builds GitHub Pages HTML docs for `notebooks/litlib/` cleanly!
+    docs_out = tmp_path / "docs"
+    subprocess.run(
+        [sys.executable, "-m", "litlib.cli", "docs", "litlib", "--out", str(docs_out), "--dir", str(repo_root)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert (docs_out / ".nojekyll").is_file()
+    assert "Self-Hosted Literate Architecture" in (docs_out / "index.html").read_text(encoding="utf-8")
+
+
 
 
 

@@ -87,7 +87,56 @@
 
 ---
 
-## 5. Agent Context & Workflow Rules
+## 5. Self-Hosted Notebook Graph *(Auto-Synced via `litlib docs litlib --spec LITLIB_SPEC.md`)*
+
+<!-- litlib:auto-spec:start -->
+## `litlib` API Reference *(auto-generated from `notebooks/litlib/`)*
+
+> `litlib` — Self-Hosted Literate Architecture
+
+| Callable | Kind | Calls | Summary |
+|---|---|---|---|
+| `$litlib.cli.commands()` | function | `$litlib.cli.craft`, `$litlib.config.workspace`, `$litlib.docs.html_site`, `$litlib.docs.spec`, `$litlib.exporter.export_namespace`, `$litlib.index.NotebookIndex`, `$litlib.publisher.publish_namespace`, `$litlib.resolver.archive`, `$litlib.resolver.codec`, `$litlib.resolver.move`, `$litlib.resolver.paths` | CLI argument parser (`build_parser`) and entrypoint (`main`) for all `litlib` subcommands. |
+| `$litlib.cli.craft()` | function | `$litlib.config.LitlibConfig`, `$litlib.config.constants`, `$litlib.config.workspace`, `$litlib.index.NotebookIndex`, `$litlib.resolver.codec`, `$litlib.resolver.paths` | Workspace initialization (`init_workspace`), managed `CRAFT.ipynb` merge/version sync, and `.gitignore` management. |
+| `$litlib.config.constants()` | function | *(leaf)* | Core configuration constants and literal type aliases (`PACKAGE_VERSION`, `CONFIG_FILENAME`). |
+| `$litlib.config.LitlibConfig()` | class | `$litlib.config.constants` | Dataclass for `.litlib.toml` workspace settings and live `%litlib_config` tuning. |
+| `$litlib.config.workspace()` | function | `$litlib.config.LitlibConfig`, `$litlib.config.constants` | Detect workspace root and load/save `.litlib.toml` configuration. |
+| `$litlib.docs.html_site()` | class | `$litlib.docs.spec` | Build GitHub Pages-ready static HTML docs (`build_docs`), inline SolveIt tabbed preview (`preview_docs`), and FastHTML app (`create_fasthtml_app`). |
+| `$litlib.docs.spec()` | class | `$litlib.resolver.codec`, `$litlib.resolver.paths`, `$litlib.transform.parsers`, `$litlib.transform.rewriter` | Collect namespace doc metadata (`DocEntry`) and render/drift-check auto-synced agent Markdown specs (`sync_spec_file`). |
+| `$litlib.exporter.codegen()` | class | `$litlib.resolver.codec`, `$litlib.resolver.compiler`, `$litlib.resolver.paths`, `$litlib.transform.parsers`, `$litlib.transform.types` | Pure-`$` standalone codegen helpers: `$`→Python rewriter, multi-symbol bundle unpacking, and PEP 328 relative imports. |
+| `$litlib.exporter.export_namespace()` | function | `$litlib.exporter.codegen`, `$litlib.resolver.codec`, `$litlib.resolver.compiler`, `$litlib.resolver.paths`, `$litlib.transform.rewriter` | Export `notebooks/<namespace>/**/*.ipynb` into a standalone zero-`litlib` Python package with safe overwrite guards. |
+| `$litlib.index.NotebookIndex()` | class | `$litlib.index.scoring`, `$litlib.resolver.codec`, `$litlib.resolver.paths` | Incremental BM25 + subtoken MaxSim index over `notebooks/**/*.ipynb` with opt-in `$_prefix."query"` search. |
+| `$litlib.index.reader()` | function | `$litlib.resolver.codec`, `$litlib.resolver.paths` | Render any sub-notebook cleanly as Markdown (notes, signature, exported & scratch code) via `read_subnotebook_markdown`. |
+| `$litlib.index.scoring()` | class | `$litlib.transform.parsers` | Zero-dependency subtokenization, char-trigram MaxSim scoring, and `IndexedEntry` / `SearchHit` / `SearchResults` cards. |
+| `$litlib.publisher.publish_namespace()` | function | `$litlib.docs.html_site`, `$litlib.exporter.export_namespace` | Orchestrate `export_namespace` + `build_docs` + optional `pytest` gate + CI/PyPI OIDC/Pages workflows + `gh repo create`. |
+| `$litlib.resolver.archive()` | function | `$litlib.resolver.codec`, `$litlib.resolver.paths` | Archive & restore sub-notebooks into `notebooks/_archive/` with live-caller protection and timestamped collision postfixes. |
+| `$litlib.resolver.codec()` | function | `$litlib.resolver.paths`, `$litlib.transform.parsers`, `$litlib.transform.types` | Git-clean SolveIt `.ipynb` codec (`messages_to_notebook`, `clean_notebook`, `notebook_to_messages`, `extract_notebook_signature`). |
+| `$litlib.resolver.compiler()` | function | `$litlib.resolver.codec`, `$litlib.resolver.paths`, `$litlib.transform.parsers`, `$litlib.transform.rewriter` | Hoisting nbdev-style compiler (`compile_notebook`) and content-hash `sys.modules` loader (`load_compiled_entry`). |
+| `$litlib.resolver.move()` | function | `$litlib.resolver.codec`, `$litlib.resolver.paths`, `$litlib.transform.types` | Token-safe notebook/folder move & rename (`move_notebooks`, `rewrite_call_refs`), preserving valid relative `$.` sibling calls. |
+| `$litlib.resolver.paths()` | class | `$litlib.transform.types` | Folder-as-namespace path resolution (`$`, `$.`, `$..`), public/prefix notebook walking, and token-safe `$` call extraction. |
+| `$litlib.runtime.ai_scratch_mixin()` | class | `$litlib.resolver.codec`, `$litlib.runtime.bridge`, `$litlib.transform.parsers` | Ephemeral `$?"..."` / `$?!"..."` AI scratchpad & content-addressed `(context_hash, prompt)` caching mixin. |
+| `$litlib.runtime.bridge()` | class | `$litlib.transform.rewriter` | SolveIt `DialogHelperBridge`, `ActiveFrame`, `_LitlibCard`, `_LitlibAnswer`, and async/AST frame helpers. |
+| `$litlib.runtime.builtins_mixin()` | class | `$litlib.docs.html_site`, `$litlib.docs.spec`, `$litlib.exporter.export_namespace`, `$litlib.index.scoring`, `$litlib.publisher.publish_namespace`, `$litlib.resolver.archive`, `$litlib.resolver.codec`, `$litlib.resolver.compiler`, `$litlib.resolver.move`, `$litlib.resolver.paths`, `$litlib.runtime.bridge`, `$litlib.transform.parsers` | Built-in `$_litlib.*` command dispatcher, IPython `$`/`$.`/`$_litlib.` completer, and `aextract`/`amove` refactoring mixin. |
+| `$litlib.runtime.LitlibRuntime()` | class | `$litlib.config.LitlibConfig`, `$litlib.config.workspace`, `$litlib.index.NotebookIndex`, `$litlib.index.reader`, `$litlib.index.scoring`, `$litlib.resolver.codec`, `$litlib.resolver.compiler`, `$litlib.resolver.paths`, `$litlib.runtime.ai_scratch_mixin`, `$litlib.runtime.bridge`, `$litlib.runtime.builtins_mixin`, `$litlib.runtime.typing_mixin`, `$litlib.transform.parsers`, `$litlib.transform.rewriter`, `$litlib.transform.types` | Core SolveIt inline sub-notebook runtime (`LitlibRuntime`) composing bridge, typing, AI scratchpad, and `$_litlib.*` mixins. |
+| `$litlib.runtime.typing_mixin()` | class | `$litlib.transform.parsers`, `$litlib.transform.types` | Runtime argument binding and type-checking mixin (`_TypingMixin`) for inline `$` / `$!` annotations and `%return -> T`. |
+| `$litlib.transform.parsers()` | function | `$litlib.transform.types` | Parse `# inputs:` / `%inputs` / `%%inputs`, `%return`, and format runnable click-to-copy `$name(...)` call snippets. |
+| `$litlib.transform.rewriter()` | function | `$litlib.transform.parsers`, `$litlib.transform.types` | Token-safe source rewriter (`transform_source` and `ipython_input_transformer`) for `$`, `$.`, `$!`, `$?`, `$?!`, and `%return`/`%revert`. |
+| `$litlib.transform.types()` | class | *(leaf)* | Signature/return dataclasses (`ParamSpec`, `ParsedInputs`, `ParsedReturn`), regex patterns, and token-safe string/paren scanners. |
+
+### Class Methods
+- **`$litlib.config.LitlibConfig`:** `validate(self) -> LitlibConfig`, `to_toml(self) -> str`, `as_dict(self) -> dict[str, Any]`
+- **`$litlib.exporter.codegen`:** `primary_symbol(self) -> str`
+- **`$litlib.index.NotebookIndex`:** `index_notebook(self, nb_path: Path, *, force: bool=False) -> IndexedEntry`, `refresh(self, *, force: bool=False) -> int`, `search(self, query: str, *, prefix: str='', top_k: int=6, refresh: bool=True, link_fn: Callable[[str], str | None] | None=None, extra_entries: list[IndexedEntry] | None=None) -> SearchResults`
+- **`$litlib.index.scoring`:** `to_dict(self) -> dict[str, Any]`, `from_dict(cls, data: dict[str, Any]) -> IndexedEntry`
+- **`$litlib.runtime.ai_scratch_mixin`:** `prompt(self, text: str, *, _force: bool=False, _assign: str | None=None) -> Any`, `aprompt(self, text: str, *, _force: bool=False, _assign: str | None=None) -> Any`
+- **`$litlib.runtime.builtins_mixin`:** `complete_dollar(self, text_until_cursor: str) -> tuple[str, list[tuple[str, str]]] | None`, `register_completer(self) -> None`, `unregister_completer(self) -> None`, `aextract(self, name: str, msg_ids: list[str] | str, *, inputs: str='', return_expr: str='', return_type: str='', assign: str='', call_args: str='', note: str='', replace: bool=True, overwrite: bool=False) -> str`, `amove(self, src: str, dst: str, *, dry_run: bool=False, force: bool=False) -> str`
+- **`$litlib.runtime.LitlibRuntime`:** `register_pause_handler(self) -> None`, `snapshot_baseline_ns(self) -> None`, `register_post_run_hook(self) -> None`, `aflush_post_run(self, delay: float=0) -> None`, `configure(self, *, save: bool=False, **kwargs: Any) -> dict[str, Any]`, `search(self, query: str, *, prefix: str='', top_k: int=6) -> SearchResults`, `asearch(self, query: str, *, prefix: str='', top_k: int=6) -> SearchResults`, `read(self, name: str) -> str`, `inputs(self, spec: str='') -> dict[str, Any]`, `call(self, name: str, *args: Any, _edit: bool=False, _assign: str | None=None, _arg_names: tuple[str, ...]=(), _kw_literals: tuple[str, ...]=(), _arg_types: tuple[str, ...]=(), _kw_types: dict[str, str] | None=None, _return_type: str | None=None, **kwargs: Any) -> Any`, `acall(self, name: str, *args: Any, _edit: bool=False, _assign: str | None=None, _arg_names: tuple[str, ...]=(), _kw_literals: tuple[str, ...]=(), _arg_types: tuple[str, ...]=(), _kw_types: dict[str, str] | None=None, _return_type: str | None=None, **kwargs: Any) -> Any`, `aemit(self, value: Any, *, on_return: str | None=None, return_type: str | None=None, _return_msgid: str | None=None, _implicit_none: bool=False) -> Any`, `emit(self, value: Any, *, on_return: str | None=None, return_type: str | None=None, _implicit_none: bool=False) -> Any`, `arevert(self) -> _LitlibCard`, `revert(self) -> _LitlibCard`
+- **`$litlib.transform.types`:** `format_param(self) -> str`
+<!-- litlib:auto-spec:end -->
+
+---
+
+## 6. Agent Context & Workflow Rules
 1. **Start from this spec:** Don't bulk-read `src/litlib/*.py` in `_dev.ipynb`; open only the target module file inside an unfolded `$` frame when implementing/editing it.
 2. **Ephemeral `$`-frame prompting:** Place helper-specific prompts *inside* `#### ↳` … `#### ↰ end` so they see `_dev.ipynb`'s context while building and fold cleanly out of `_dev.ipynb` on `%return`.
 3. **Keep synced:** Any contract change updates `LITLIB_SPEC.md` (and `CRAFT.ipynb` if user-facing) + `pytest -q` must pass.
