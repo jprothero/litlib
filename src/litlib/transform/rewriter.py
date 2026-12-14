@@ -291,8 +291,15 @@ def _await_top_level(code: str) -> str:
     Calls inside `def`, `lambda`, `class` bodies and comprehensions stay synchronous (`await` is invalid there).
     Unparseable code is returned unchanged so Python reports the user's own `SyntaxError`.
     """
+    parse_lines: list[str] = []
+    for ln in code.split("\n"):
+        s = ln.lstrip()
+        if s.startswith(("%", "!")):
+            parse_lines.append(ln[: len(ln) - len(s)] + "pass")
+        else:
+            parse_lines.append(ln)
     try:
-        tree = ast.parse(code)
+        tree = ast.parse("\n".join(parse_lines))
     except SyntaxError:
         return code
     sites: list[ast.Call] = []

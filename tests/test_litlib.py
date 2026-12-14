@@ -2222,6 +2222,36 @@ def test_explicit_relative_dollar_syntax(tmp_path: Path) -> None:
     moved_norm = read_notebook(tmp_path / "notebooks" / "other" / "normalize.ipynb").cells[1].source
     assert "$toy.scale(xs, factor=1.0)" in moved_norm
 
+    # 6. Regression: `%magic` + `$call` in the same cell still awaits top-level calls, and relative `JUPYGATE_KERNEL_PATH`
+    #    joins `JUPYGATE_ROOT` (instead of duplicating the project folder name under `root_dir`)!
+    from litlib.transform import ipython_input_transformer
+
+    mixed = "".join(ipython_input_transformer(["%reload_ext litlib\n", "$.scale(xs)\n"]))
+    assert "(await __litlib__.acall('.scale', xs" in mixed
+
+    proj_dir = tmp_path / "subproj"
+    write_notebook(
+        messages_to_notebook([{"msg_type": "code", "content": "%return 77"}]),
+        proj_dir / "notebooks" / "_qa" / "reset.ipynb",
+    )
+    import os
+
+    old_jr, old_jp = os.environ.get("JUPYGATE_ROOT"), os.environ.get("JUPYGATE_KERNEL_PATH")
+    try:
+        os.environ["JUPYGATE_ROOT"] = str(tmp_path)
+        os.environ["JUPYGATE_KERNEL_PATH"] = "subproj/notebooks/_qa/run_qa.ipynb"
+        rt_sub = LitlibRuntime(root_dir=proj_dir)
+        assert rt_sub.call(".reset") == 77
+    finally:
+        if old_jr is None:
+            os.environ.pop("JUPYGATE_ROOT", None)
+        else:
+            os.environ["JUPYGATE_ROOT"] = old_jr
+        if old_jp is None:
+            os.environ.pop("JUPYGATE_KERNEL_PATH", None)
+        else:
+            os.environ["JUPYGATE_KERNEL_PATH"] = old_jp
+
     unload_ipython_extension(ip)
 
 

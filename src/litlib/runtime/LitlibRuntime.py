@@ -103,7 +103,21 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
                 traceback.print_exc()
 
     def _current_dialog_path(self) -> str | None:
-        return os.environ.get("JUPYGATE_KERNEL_PATH") or None
+        dlg = os.environ.get("JUPYGATE_KERNEL_PATH")
+        if dlg:
+            p = Path(dlg)
+            if not p.is_absolute():
+                env_root = os.environ.get("JUPYGATE_ROOT")
+                if env_root:
+                    p = (Path(env_root) / p).resolve()
+            return str(p)
+        cwd = Path.cwd().resolve()
+        nb_root = (self.root_dir / self.config.notebooks_dir).resolve()
+        try:
+            cwd.relative_to(nb_root)
+            return str(cwd / "_cwd.ipynb")
+        except ValueError:
+            return None
 
     def _active_dialog_path(self) -> str | None:
         """Active notebook path for explicit relative `$.` resolution (innermost unfolded frame, else current dialog)."""
