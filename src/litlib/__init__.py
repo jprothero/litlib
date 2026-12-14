@@ -1,19 +1,26 @@
-"""`litlib` — minimal literate sub-notebook composition for SolveIt."""
+# Auto-exported by litlib from notebooks/litlib/__init__.ipynb — do not edit by hand
+
+"""`litlib` — minimal literate sub-notebook composition for SolveIt (root package exports & IPython extension)."""
 
 from __future__ import annotations
+
+from .cli.craft import sync_craft_on_load
+from .config.LitlibConfig import LitlibConfig
+from .config.constants import PACKAGE_VERSION as __version__
+from .config.workspace import load_config, save_config
+from .docs.html_site import DocsPreview, build_docs, preview_docs
+from .docs.spec import render_namespace_spec, sync_spec_file
+from .exporter.export_namespace import export_namespace
+from .index.NotebookIndex import NotebookIndex
+from .index.scoring import SearchHit, SearchResults
+from .publisher.publish_namespace import publish_namespace
+from .runtime.LitlibRuntime import LitlibRuntime
+from .transform.rewriter import ipython_input_transformer, transform_source
 
 import importlib
 import sys
 from typing import Any
 
-from litlib.config import PACKAGE_VERSION as __version__
-from litlib.config import LitlibConfig, load_config, save_config
-from litlib.docs import DocsPreview, build_docs, preview_docs, render_namespace_spec, sync_spec_file
-from litlib.exporter import export_namespace
-from litlib.index import NotebookIndex, SearchHit, SearchResults
-from litlib.publisher import publish_namespace
-from litlib.runtime import LitlibRuntime
-from litlib.transform import ipython_input_transformer, transform_source
 
 __all__ = [
     "__version__",
@@ -47,8 +54,8 @@ _SUBMODULE_ORDER = (
     "litlib.runtime",
     "litlib.cli",
 )
-_RELOAD_ON_NEXT_LOAD = False
 
+_RELOAD_ON_NEXT_LOAD = False
 
 _LEAF_RANK = {
     "constants": 0,
@@ -65,7 +72,6 @@ _LEAF_RANK = {
     "LitlibRuntime": 9,
     "commands": 9,
 }
-
 
 def _reload_submodules() -> None:
     """Reload internal submodules (including nested subpackage leaves) in dependency order on `%reload_ext`."""
@@ -107,7 +113,6 @@ def _reload_submodules() -> None:
     LitlibRuntime = _rt.LitlibRuntime
     ipython_input_transformer, transform_source = _tf.ipython_input_transformer, _tf.transform_source
     sync_craft_on_load = _cli.sync_craft_on_load
-
 
 def load_ipython_extension(ip: Any) -> LitlibRuntime:
     """Register `$` / `$!` / `$"..."` / `%return` / `%revert` transform, inline runtime, and `&litlib_*` AI tools."""
@@ -209,7 +214,6 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
 
     # Auto-sync managed CRAFT.ipynb cells on version upgrade; gently notify if workspace isn't initialized yet
     try:
-        from litlib.cli import sync_craft_on_load
 
         status = sync_craft_on_load(rt.root_dir, rt.config, version=__version__)
         if status == "needs_init":
@@ -222,7 +226,6 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
         rt._pending_post_run.append(rt.dh.install_key_tracker)
 
     return rt
-
 
 def unload_ipython_extension(ip: Any) -> None:
     global _RELOAD_ON_NEXT_LOAD

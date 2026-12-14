@@ -1,19 +1,17 @@
-"""Package publishing orchestrator (`litlib publish <namespace> --out <dir>`).
+# Auto-exported by litlib from notebooks/litlib/publisher/publish_namespace.ipynb — do not edit by hand
 
-Composes `export_namespace` + `build_docs` + optional `pytest` verification gate +
-GitHub Actions CI/PyPI OIDC/Pages workflow scaffolding + optional `gh repo create`.
-"""
+"""Orchestrate `export_namespace` + `build_docs` + optional `pytest` gate + CI/PyPI OIDC/Pages workflows + `gh repo create`."""
 
 from __future__ import annotations
+
+from ..docs.html_site import build_docs
+from ..exporter.export_namespace import export_namespace
 
 import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
-
-from litlib.docs import build_docs
-from litlib.exporter import export_namespace
 
 _CI_WORKFLOW = """name: CI
 
@@ -92,7 +90,6 @@ jobs:
         uses: actions/deploy-pages@v4
 """
 
-
 def _write_if_allowed(path: Path, content: str, *, force: bool, dry_run: bool) -> bool:
     if path.exists() and not force:
         return False
@@ -100,7 +97,6 @@ def _write_if_allowed(path: Path, content: str, *, force: bool, dry_run: bool) -
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8", newline="\n")
     return True
-
 
 def publish_namespace(
     root_dir: Path | str,
@@ -225,3 +221,5 @@ def publish_namespace(
         "pypi_pending_publisher": pypi_pending_publisher,
         "dry_run": dry_run,
     }
+
+__all__ = ['publish_namespace']

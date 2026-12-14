@@ -2127,6 +2127,10 @@ def test_craft_and_spec_stay_in_sync() -> None:
             assert f"&{tool}" in spec, f"AI tool `&{tool}` missing from LITLIB_SPEC.md"
         for mod_py in sorted((repo_root / "src" / "litlib").glob("*.py")):
             assert f"`{mod_py.name}`" in spec, f"Module `{mod_py.name}` missing from LITLIB_SPEC.md"
+        for sub_dir in sorted(p for p in (repo_root / "src" / "litlib").iterdir() if p.is_dir() and (p / "__init__.py").is_file()):
+            assert f"`{sub_dir.name}/`" in spec or f"`{sub_dir.name}.py`" in spec, (
+                f"Subpackage `{sub_dir.name}/` missing from LITLIB_SPEC.md"
+            )
 
 
 def test_explicit_relative_dollar_syntax(tmp_path: Path) -> None:
@@ -2641,10 +2645,18 @@ def test_selfhost_fixed_point_and_spec_sync(tmp_path: Path) -> None:
     spec_path = repo_root / "LITLIB_SPEC.md"
     assert cli_main(["docs", "litlib", "--spec", str(spec_path), "--check", "--dir", str(repo_root)]) == 0
 
-    # 2. Stage-1 export from current `litlib` -> Stage-2 export from Stage-1 itself (exact byte-for-byte fixed point!)
+    # 2. Freshness check + Stage-1 == Stage-2 fixed point (byte-for-byte identity!)
     stage1 = tmp_path / "stage1"
     stage2 = tmp_path / "stage2"
     assert cli_main(["export", "litlib", "--out", str(stage1), "--force", "--dir", str(repo_root)]) == 0
+
+    repo_src_files = sorted(p.relative_to(repo_root / "src").as_posix() for p in (repo_root / "src" / "litlib").rglob("*.py"))
+    s1_files = sorted(p.relative_to(stage1 / "src").as_posix() for p in (stage1 / "src").rglob("*.py"))
+    assert repo_src_files == s1_files, "src/litlib/ drifted from notebooks/litlib/: run `litlib export litlib --out .`"
+    for rel in s1_files:
+        assert (repo_root / "src" / rel).read_bytes() == (stage1 / "src" / rel).read_bytes(), (
+            f"src/{rel} drifted from notebooks/litlib/: run `litlib export litlib --out .`"
+        )
 
     env = dict(os.environ)
     env["PYTHONPATH"] = str(stage1 / "src")
@@ -2656,7 +2668,6 @@ def test_selfhost_fixed_point_and_spec_sync(tmp_path: Path) -> None:
         check=True,
     )
 
-    s1_files = sorted(p.relative_to(stage1 / "src").as_posix() for p in (stage1 / "src").rglob("*.py"))
     s2_files = sorted(p.relative_to(stage2 / "src").as_posix() for p in (stage2 / "src").rglob("*.py"))
     assert s1_files == s2_files and len(s1_files) >= 30
     for rel in s1_files:

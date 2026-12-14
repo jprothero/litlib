@@ -1,0 +1,395 @@
+# Auto-exported by litlib from notebooks/litlib/runtime/LitlibRuntime.ipynb — do not edit by hand
+
+"""Core SolveIt inline sub-notebook runtime (`LitlibRuntime`) composing bridge, typing, AI scratchpad, frames, and `$_litlib.*` mixins."""
+
+from __future__ import annotations
+
+from ..config.LitlibConfig import LitlibConfig
+from ..config.workspace import detect_workspace_root, load_config, save_config
+from ..index.NotebookIndex import NotebookIndex
+from ..index.reader import read_subnotebook_markdown
+from ..index.scoring import SearchResults
+from ..resolver.compiler import compile_notebook, load_compiled_entry
+from ..resolver.paths import resolve_notebook_path, resolve_relative_prefix
+from ..transform.parsers import parse_inputs_spec
+from .ai_scratch_mixin import _AIScratchMixin
+from .bridge import ActiveFrame, DialogHelperBridge, _LitlibCard, _LitlibPause, _LitlibPendingUnfold
+from .builtins_mixin import _BuiltinsMixin
+from .frames_mixin import _FramesMixin
+from .typing_mixin import _TypingMixin
+
+import asyncio
+import json
+import os
+import re
+import traceback
+from pathlib import Path
+from typing import Any
+
+class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin):
+    """Core SolveIt inline runtime bound as `__litlib__` in the IPython kernel."""
+
+    def __init__(
+        self,
+        *,
+        root_dir: Path | str | None = None,
+        ip: Any | None = None,
+        dialoghelper: Any | None = None,
+        config: LitlibConfig | None = None,
+    ) -> None:
+        self.root_dir = detect_workspace_root(root_dir)
+        self.config = config or load_config(self.root_dir)
+        self.ip = ip
+        self.dh = DialogHelperBridge(dialoghelper)
+        self.index = NotebookIndex(self.root_dir, notebooks_dir=self.config.notebooks_dir)
+        self._baseline_keys: set[str] = set()
+        self._frame_stack: list[ActiveFrame] = []
+        self._call_depth: int = 0
+        self._pending_post_run: list[Any] = []
+        self._post_run_registered: bool = False
+        self._pause_exc_registered: bool = False
+        self._completer_matcher: Any = None
+        self._post_task: Any = None
+        # One-shot return memo for auto-replayed caller cells (`(caller_msgid, call_name) -> return_value`)
+        # so replaying `%return $!step2()` or `a = $!step1()\nb = $step2(a)` returns the just-emitted value without looping.
+        self._replay_return_values: dict[tuple[str, str], Any] = {}
+        if self.ip is not None:
+            self.snapshot_baseline_ns()
+
+    def register_pause_handler(self) -> None:
+        """Install a silent IPython exception handler for `_LitlibPause` (stops multi-`$` cells with zero traceback)."""
+        if self.ip is None or self._pause_exc_registered:
+            return
+        set_exc = getattr(self.ip, "set_custom_exc", None)
+        if callable(set_exc):
+            set_exc((_LitlibPause,), lambda shell, etype, evalue, tb, tb_offset=None: None)
+            self._pause_exc_registered = True
+
+    def snapshot_baseline_ns(self) -> None:
+        """Record all pre-existing SolveIt + IPython namespace keys so inline frames preserve them."""
+        if self.ip is None:
+            return
+        self._baseline_keys = set(self.ip.user_ns.keys())
+        self._baseline_keys.update({"__litlib__", "litlib_search", "litlib_read", "litlib_extract"})
+
+    def register_post_run_hook(self) -> None:
+        if self.ip is None or self._post_run_registered:
+            return
+        events = getattr(self.ip, "events", None)
+        if events is not None and hasattr(events, "register"):
+            events.register("post_run_cell", self._on_post_run_cell)
+            self._post_run_registered = True
+
+    def _on_post_run_cell(self, _result: Any = None) -> None:
+        if not self._pending_post_run:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # no kernel loop (plain scripts, unit tests)
+            asyncio.run(self.aflush_post_run())
+            return
+        # Schedule on the kernel's own loop: never block it waiting on a comm reply only it can deliver
+        self._post_task = loop.create_task(self.aflush_post_run(delay=0.05))
+
+    async def aflush_post_run(self, delay: float = 0) -> None:
+        """Execute queued post-cell UI mutations (collapse/delete) once `%return` has finished displaying."""
+        if delay:
+            await asyncio.sleep(delay)
+        while self._pending_post_run:
+            fn = self._pending_post_run.pop(0)
+            try:
+                await fn()
+            except Exception:
+                traceback.print_exc()
+
+    def _current_dialog_path(self) -> str | None:
+        return os.environ.get("JUPYGATE_KERNEL_PATH") or None
+
+    def _active_dialog_path(self) -> str | None:
+        """Active notebook path for explicit relative `$.` resolution (innermost unfolded frame, else current dialog)."""
+        if self._frame_stack:
+            return str(self._frame_stack[-1].nb_path)
+        return self._current_dialog_path()
+
+    def _checkpoint_file(self) -> Path:
+        slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", self._current_dialog_path() or "default")
+        return self.root_dir / ".litlib_cache" / f"active_frame_{slug}.json"
+
+    def _save_checkpoint(self) -> None:
+        cp = self._checkpoint_file()
+        if not self._frame_stack:
+            if cp.exists():
+                cp.unlink()
+            return
+        cp.parent.mkdir(parents=True, exist_ok=True)
+        cp.write_text(json.dumps([f.to_checkpoint() for f in self._frame_stack], indent=2), encoding="utf-8")
+
+    def configure(self, *, save: bool = False, **kwargs: Any) -> dict[str, Any]:
+        """View or update live settings (`inputs_style`, `notebooks_dir`)."""
+        for k, v in kwargs.items():
+            if not hasattr(self.config, k):
+                raise ValueError(f"Unknown litlib config key: {k!r}")
+            setattr(self.config, k, v)
+        self.config.validate()
+        if "notebooks_dir" in kwargs:
+            self.index = NotebookIndex(self.root_dir, notebooks_dir=self.config.notebooks_dir)
+        if save:
+            save_config(self.config, self.root_dir)
+        return self.config.as_dict()
+
+    def _resolve_search_prefix(self, prefix: str) -> str:
+        if prefix and prefix.startswith("."):
+            return resolve_relative_prefix(
+                prefix,
+                self.root_dir,
+                notebooks_dir=self.config.notebooks_dir,
+                current_dialog=self._active_dialog_path(),
+            )
+        return prefix
+
+    def search(self, query: str, *, prefix: str = "", top_k: int = 6) -> SearchResults:
+        eff_prefix = self._resolve_search_prefix(prefix)
+        extra = self._builtin_litlib_entries() if eff_prefix == "_litlib" or eff_prefix.startswith("_litlib.") else None
+        return self.index.search(
+            query,
+            prefix=eff_prefix,
+            top_k=top_k,
+            link_fn=self.dh.dialog_link if self.dh.available else None,
+            extra_entries=extra,
+        )
+
+    async def asearch(self, query: str, *, prefix: str = "", top_k: int = 6) -> SearchResults:
+        """Top-level `$"query"`: like `search()`, but awaits each hit's `dialog_link` before rendering."""
+        eff_prefix = self._resolve_search_prefix(prefix)
+        extra = self._builtin_litlib_entries() if eff_prefix == "_litlib" or eff_prefix.startswith("_litlib.") else None
+        res = self.index.search(query, prefix=eff_prefix, top_k=top_k, extra_entries=extra)
+        if not self.dh.available or not res:
+            return res
+        links = {h.rel_path: await self.dh.adialog_link(h.rel_path) for h in res}
+        return SearchResults(query, res.hits, prefix=res.prefix, link_fn=links.get)
+
+    def read(self, name: str) -> str:
+        return read_subnotebook_markdown(
+            name,
+            self.root_dir,
+            notebooks_dir=self.config.notebooks_dir,
+            current_dialog=self._active_dialog_path(),
+        )
+
+    def inputs(self, spec: str = "") -> dict[str, Any]:
+        """When a `%inputs` cell is re-executed interactively, bind any missing defaults into `user_ns`."""
+        parsed = parse_inputs_spec(spec, style="magic")
+        if self.ip is None:
+            return {}
+        ns = self.ip.user_ns
+        bound: dict[str, Any] = {}
+        for p in parsed.params:
+            if p.name in ns:
+                bound[p.name] = ns[p.name]
+            elif p.default_expr is not None:
+                val = eval(p.default_expr, ns, ns)
+                ns[p.name] = val
+                bound[p.name] = val
+        return bound
+
+    def call(
+        self,
+        name: str,
+        *args: Any,
+        _edit: bool = False,
+        _assign: str | None = None,
+        _arg_names: tuple[str, ...] = (),
+        _kw_literals: tuple[str, ...] = (),
+        _arg_types: tuple[str, ...] = (),
+        _kw_types: dict[str, str] | None = None,
+        _return_type: str | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Execute `$name(...)` via its compiled module; raise `_LitlibPendingUnfold` when it must unfold inline.
+
+        Never touches `dialoghelper` (compiled modules call this synchronously); top-level `acall()` performs the unfold.
+        """
+        nb_path, call_name = resolve_notebook_path(
+            name,
+            self.root_dir,
+            notebooks_dir=self.config.notebooks_dir,
+            current_dialog=self._active_dialog_path(),
+        )
+
+        # 0. Built-in `$_litlib.<cmd>(...)` system command (unless overridden by an actual notebook on disk or `$!`)
+        if not _edit and not nb_path.is_file() and call_name.startswith("_litlib."):
+            cmd = call_name[len("_litlib.") :]
+            if cmd in self._BUILTIN_LITLIB_SPECS:
+                return self._run_builtin_litlib_sync(cmd, args, kwargs)
+
+        # 1. Explicit edit (`$!name(...)`) or missing notebook -> inline unfold
+        if _edit or not nb_path.is_file():
+            raise _LitlibPendingUnfold(
+                call_name,
+                nb_path,
+                args,
+                kwargs,
+                is_edit=nb_path.is_file(),
+                top=self._call_depth == 0,
+                arg_names=_arg_names,
+                kw_literals=_kw_literals,
+                arg_types=_arg_types,
+                kw_types=_kw_types,
+                return_type=_return_type,
+            )
+
+        # 2. Existing notebook -> compile, validate call-boundary args/types cleanly (no auto-unfold on bad call args!),
+        #    then execute body (unfolding inline only if an error happens INSIDE the notebook body).
+        try:
+            compiled = compile_notebook(nb_path, self.root_dir, notebooks_dir=self.config.notebooks_dir)
+            entry_fn = load_compiled_entry(compiled, runtime=self)
+        except Exception as exc:
+            raise _LitlibPendingUnfold(
+                call_name,
+                nb_path,
+                args,
+                kwargs,
+                exc,
+                is_edit=True,
+                top=self._call_depth == 0,
+                arg_names=_arg_names,
+                kw_literals=_kw_literals,
+                arg_types=_arg_types,
+                kw_types=_kw_types,
+                return_type=_return_type,
+                tb=traceback.format_exc(),
+            ) from exc
+
+        self._validate_call_args(call_name, entry_fn, args, kwargs)
+        self._validate_call_site_annotations(
+            call_name, compiled.inputs, compiled.return_type, args, _arg_types, _kw_types or {}, _return_type
+        )
+
+        self._call_depth += 1
+        try:
+            res = entry_fn(*args, __litlib__=self, **kwargs)
+            if compiled.return_type:
+                self._validate_return_type(call_name, res, compiled.return_type, getattr(entry_fn, "__globals__", None))
+            return res
+        except _LitlibPendingUnfold:
+            raise  # the innermost failing `$call` unfolds, once
+        except Exception as exc:
+            raise _LitlibPendingUnfold(
+                call_name,
+                nb_path,
+                args,
+                kwargs,
+                exc,
+                is_edit=True,
+                top=self._call_depth == 1,
+                arg_names=_arg_names,
+                kw_literals=_kw_literals,
+                arg_types=_arg_types,
+                kw_types=_kw_types,
+                return_type=_return_type,
+                tb=traceback.format_exc(),
+            ) from exc
+        finally:
+            self._call_depth -= 1
+
+    async def acall(
+        self,
+        name: str,
+        *args: Any,
+        _edit: bool = False,
+        _assign: str | None = None,
+        _arg_names: tuple[str, ...] = (),
+        _kw_literals: tuple[str, ...] = (),
+        _arg_types: tuple[str, ...] = (),
+        _kw_types: dict[str, str] | None = None,
+        _return_type: str | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Top-level `$name(...)`: run `call()`, unfolding inline on the kernel's own loop when it must."""
+        # Handle async built-in `$_litlib.<cmd>(...)` directly on the running event loop
+        if not _edit:
+            nb_path_chk, cname_chk = resolve_notebook_path(
+                name,
+                self.root_dir,
+                notebooks_dir=self.config.notebooks_dir,
+                current_dialog=self._active_dialog_path(),
+            )
+            if not nb_path_chk.is_file() and cname_chk.startswith("_litlib."):
+                cmd = cname_chk[len("_litlib.") :]
+                if cmd in self._BUILTIN_LITLIB_SPECS:
+                    res = await self._arun_builtin_litlib(cmd, args, kwargs)
+                    if _assign and self.ip is not None:
+                        self.ip.user_ns[_assign] = res
+                    return res
+
+        if self._replay_return_values and self.dh.available:
+            _, resolved_name = resolve_notebook_path(
+                name,
+                self.root_dir,
+                notebooks_dir=self.config.notebooks_dir,
+                current_dialog=self._active_dialog_path(),
+            )
+            curr_mid = await self.dh.current_msgid()
+            if curr_mid and (curr_mid, resolved_name) in self._replay_return_values:
+                # During `run_cell_async` replay, keep memoized values across multi-`$!` steps until the whole cell finishes!
+                if self.dh._msgid_override:
+                    return self._replay_return_values[(curr_mid, resolved_name)]
+                return self._replay_return_values.pop((curr_mid, resolved_name))
+        try:
+            return self.call(
+                name,
+                *args,
+                _edit=_edit,
+                _assign=_assign,
+                _arg_names=_arg_names,
+                _kw_literals=_kw_literals,
+                _arg_types=_arg_types,
+                _kw_types=_kw_types,
+                _return_type=_return_type,
+                **kwargs,
+            )
+        except _LitlibPendingUnfold as p:
+            err = f"{type(p.exc).__name__}: {p.exc}" if p.exc is not None else None
+            card = await self._aenter_inline_frame(
+                call_name=p.call_name,
+                nb_path=p.nb_path,
+                args=p.args,
+                kwargs=p.kwargs,
+                assign_target=_assign if p.top else None,
+                arg_names=p.arg_names,
+                kw_literals=p.kw_literals,
+                arg_types=p.arg_types,
+                kw_types=p.kw_types,
+                call_return_type=p.return_type,
+                is_edit=p.is_edit,
+                error_summary=err,
+                force_replay=not p.top,
+                explicit_edit=_edit,
+                raw_call_name=name,
+            )
+            if not p.top:
+                card = _LitlibCard(
+                    f"↳ Unfolded ${p.call_name} for debugging",
+                    err or "missing sub-notebook",
+                    tone="rose",
+                    traceback_text=p.tb,
+                )
+            elif p.tb:
+                card.traceback_text = p.tb
+            if self._pause_exc_registered:
+                try:
+                    from IPython.display import display
+
+                    display(card, metadata={"litlib_frame": self._frame_stack[-1].frame_id})
+                except Exception:
+                    pass
+                raise _LitlibPause() from None
+            return card
+
+    async def _aschedule_post_run(self, fn: Any) -> None:
+        if self._post_run_registered:
+            self._pending_post_run.append(fn)
+        else:
+            await fn()
+
+__all__ = ['LitlibRuntime']
