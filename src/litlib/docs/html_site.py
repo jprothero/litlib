@@ -8,6 +8,7 @@ from ..resolver.codec import notebook_to_messages, read_notebook
 from ..resolver.paths import notebooks_root
 from .spec import DocEntry, _first_lead, _rel_md_href, _yaml_quote, collect_namespace_docs, sync_spec_file
 
+import html
 import os
 import re
 import shutil
@@ -37,7 +38,12 @@ def _plain_desc(text: str) -> str:
     return s[:180]
 
 
-def _split_heading_and_body(notes: list[str], fallback_title: str) -> tuple[str, str, list[str]]:
+def _split_heading_and_body(
+    notes: list[str],
+    fallback_title: str,
+    *,
+    strip_lead: bool = False,
+) -> tuple[str, str, list[str]]:
     """Extract a leading `# H1` into frontmatter `title`, strip it from body (avoiding double H1), and find a lead subtitle."""
     if not notes:
         return fallback_title, "", []
@@ -58,16 +64,30 @@ def _split_heading_and_body(notes: list[str], fallback_title: str) -> tuple[str,
         break
 
     desc = ""
-    for note in cleaned:
-        for ln in note.splitlines():
+    lead_pos: tuple[int, int] | None = None
+    for n_idx, note in enumerate(cleaned):
+        for l_idx, ln in enumerate(note.splitlines()):
             s = ln.strip()
             if not s or s.startswith(("#", "```", "![", "<", "---", "|")):
                 continue
             desc = _plain_desc(s.lstrip("> -*").strip())
             if desc:
+                lead_pos = (n_idx, l_idx)
                 break
         if desc:
             break
+    if strip_lead and lead_pos is not None and lead_pos[0] == 0:
+        # Only strip when the lead is a standalone opening paragraph right under the title
+        lines0 = cleaned[0].splitlines()
+        li = lead_pos[1]
+        before_blank = all(not x.strip() for x in lines0[:li])
+        after_blank = (li + 1 >= len(lines0)) or not lines0[li + 1].strip()
+        if before_blank and after_blank:
+            rest0 = "\n".join(lines0[li + 1 :]).lstrip("\n")
+            if rest0.strip():
+                cleaned[0] = rest0
+            else:
+                cleaned = cleaned[1:]
     return title, desc, cleaned
 
 
@@ -120,7 +140,7 @@ def _collect_guide_pages(root: Path, clean_ns: str, notebooks_dir: str) -> list[
         for kind, txt in body_blocks:
             if kind == "note":
                 if not stripped_h1:
-                    _, _, one_clean = _split_heading_and_body([txt], fallback_title)
+                    _, _, one_clean = _split_heading_and_body([txt], fallback_title, strip_lead=True)
                     stripped_h1 = True
                     if one_clean:
                         rendered_parts.append(one_clean[0])
@@ -167,6 +187,17 @@ def _detect_site_branding(root: Path, out: Path) -> dict[str, str]:
                 branding["logo"] = f"assets/{cand}"
                 branding["favicon"] = f"assets/{cand}"
                 break
+        for light_name, dark_name in (("logo-light.svg", "logo-dark.svg"), ("logo-light.png", "logo-dark.png")):
+            if (assets_dst / light_name).is_file() and (assets_dst / dark_name).is_file():
+                branding["wordmark_light"] = f"assets/{light_name}"
+                branding["wordmark_dark"] = f"assets/{dark_name}"
+                break
+        if "wordmark_light" not in branding:
+            for cand in ("wordmark.svg", "wordmark.png"):
+                if (assets_dst / cand).is_file():
+                    branding["wordmark_light"] = f"assets/{cand}"
+                    branding["wordmark_dark"] = f"assets/{cand}"
+                    break
 
     pyproj = root / "pyproject.toml"
     if pyproj.is_file():
@@ -281,6 +312,14 @@ def _render_reference_tables(
     return body
 
 
+_HOME_HERO_CSS = (
+    ".title-block { display: none; }\n"
+    ".litlib-hero { margin: 0 0 1.75rem; }\n"
+    ".litlib-hero img { height: 84px; width: auto; max-width: 100%; display: block; margin: 0 0 0.65rem; }\n"
+    ".litlib-hero .description { margin: 0; font-size: 1.2rem; opacity: 0.7; font-weight: 300; line-height: 1.5; }\n"
+)
+
+
 def _render_fastship_index_md(
     clean_ns: str,
     entries: list[DocEntry],
@@ -290,20 +329,41 @@ def _render_fastship_index_md(
     notebooks_dir: str = "notebooks",
     href_fn: Callable[[DocEntry], str | None] | None = None,
     include_reference: bool = True,
+    branding: dict[str, str] | None = None,
+    strip_lead: bool = False,
 ) -> str:
     """Render `index.md` for the root of a `fastship` docs tree (stripping any duplicate `# H1` into frontmatter)."""
     label = title or clean_ns or notebooks_dir
-    page_title, lead, cleaned_notes = _split_heading_and_body(index_notes, label)
+    page_title, lead, cleaned_notes = _split_heading_and_body(index_notes, label, strip_lead=strip_lead)
     if not lead:
         lead = _first_lead(index_notes) or f"Documentation for `{label}`."
+    b = branding or {}
+    has_wordmark = bool(b.get("wordmark_light"))
     fm = [
         "---",
         f"title: {_yaml_quote(page_title)}",
         f"description: {_yaml_quote(lead)}",
-        "---",
-        "",
     ]
+    if has_wordmark:
+        fm.append('css: "home.css"')
+    fm.extend(["---", ""])
     body: list[str] = []
+    if has_wordmark:
+        wl = html.escape(b["wordmark_light"], quote=True)
+        wd = html.escape(b.get("wordmark_dark") or b["wordmark_light"], quote=True)
+        alt = html.escape(page_title, quote=True)
+        desc_html = html.escape(lead)
+        if wd != wl:
+            img_block = (
+                f'<picture><source media="(prefers-color-scheme: dark)" srcset="{wd}">'
+                f'<img src="{wl}" alt="{alt}"></picture>'
+            )
+        else:
+            img_block = f'<img src="{wl}" alt="{alt}">'
+        body.append(
+            f'<div class="litlib-hero">\n{img_block}\n<p class="description">{desc_html}</p>\n</div>'
+        )
+        body.append("")
     if cleaned_notes:
         body.extend(cleaned_notes)
         body.append("")
@@ -460,7 +520,10 @@ def build_docs(
         if "ship-path" not in existing_toml and "ship_path" not in existing_toml and not (out / "ship").is_dir():
             ship_toml.write_text('ship-path = "."\n' + existing_toml, encoding="utf-8", newline="\n")
 
-    # 2. Root `index.md`, curated `_docs/` guides (if present), & `llms.txt`
+    # 2. Root `index.md` (+ optional wordmark `home.css`), curated `_docs/` guides (if present), & `llms.txt`
+    if branding.get("wordmark_light"):
+        (out / "home.css").write_text(_HOME_HERO_CSS, encoding="utf-8", newline="\n")
+        written.append("home.css")
     (out / "index.md").write_text(
         _render_fastship_index_md(
             clean_ns,
@@ -469,6 +532,8 @@ def build_docs(
             title=title,
             notebooks_dir=notebooks_dir,
             include_reference=not curated,
+            branding=branding,
+            strip_lead=True,
         ),
         encoding="utf-8",
         newline="\n",
