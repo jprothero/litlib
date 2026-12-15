@@ -132,7 +132,6 @@ class _FramesMixin:
             sig_disp = f"({inputs_spec})" if inputs_spec else "()"
             if eff_ret_disp:
                 sig_disp = f"{sig_disp} -> {eff_ret_disp}"
-            err_suffix = f" ({error_summary})" if error_summary else ""
             eff_parsed_in = parse_inputs_spec(inputs_spec, style="meta")
             input_mismatches = self._detect_input_mismatches(
                 eff_parsed_in, inputs_bound, self.ip.user_ns if self.ip is not None else None
@@ -142,7 +141,7 @@ class _FramesMixin:
                 if input_mismatches
                 else ""
             )
-            header_text = f"#### ↳ `${call_name}{sig_disp}`{err_suffix}{mismatch_line}"
+            header_text = f"#### ↳ `${call_name}{sig_disp}`{mismatch_line}"
             footer_text = f"#### ↰ `${call_name}{sig_disp}`"
             anchor = caller_msgid
             header_msgid = await self.dh.add_msg(
@@ -321,11 +320,11 @@ class _FramesMixin:
 
         tone = "rose" if error_summary else "indigo"
         title = (
-            f"↳ Unfolded ${call_name} on error ({error_summary})"
+            f"↳ ${call_name} — {error_summary}"
             if error_summary
             else (f"↳ Editing ${call_name} inline" if is_edit else f"↳ Building ${call_name} inline")
         )
-        detail = f"Isolated scope bound: {', '.join(inputs_bound.keys()) or '(no args)'}. Run %return <expr> when ready."
+        detail = "" if error_summary else f"Isolated scope bound: {', '.join(inputs_bound.keys()) or '(no args)'}. Run %return <expr> when ready."
         return _LitlibCard(title, detail, tone=tone)
 
     async def _aclear_caller_banner(self, caller_msgid: str | None, frame_id: str) -> None:

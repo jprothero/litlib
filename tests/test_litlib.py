@@ -560,7 +560,7 @@ def test_inline_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     unload_ipython_extension(ip)
 
 
-def test_inline_auto_unfold_on_error_including_nested_calls(tmp_path: Path) -> None:
+def test_inline_auto_unfold_on_error_including_nested_calls(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     ip, dh, rt = _setup_mock_solveit(tmp_path)
 
     # Create `$inner(n)` that fails on 0, and `$outer(n)` that calls `$inner(n)`
@@ -595,7 +595,9 @@ def test_inline_auto_unfold_on_error_including_nested_calls(tmp_path: Path) -> N
     assert len(rt._frame_stack) == 1
     assert rt._frame_stack[0].call_name == "inner"
     assert ip.user_ns["n"] == 0
-    assert any("ZeroDivisionError" in m["content"] and "$inner" in m["content"] for m in dh.msgs)
+    assert any("↳ `$inner(n)`" in m["content"] for m in dh.msgs)
+    err_out = capsys.readouterr().out
+    assert "ZeroDivisionError" in err_out and "in $inner, cell 2, line 1:" in err_out
 
 
 def test_revert_full_slice_and_crash_recovery(tmp_path: Path) -> None:
@@ -1281,7 +1283,7 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     unload_ipython_extension(ip)
 
 
-def test_return_type_checking_in_frame_and_compiled(tmp_path: Path) -> None:
+def test_return_type_checking_in_frame_and_compiled(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     ip, dh, rt = _setup_mock_solveit(tmp_path)
 
     # 1. Inside an open frame, `%return "oops" -> int` raises TypeError AND keeps the frame open & unsaved!
@@ -1320,7 +1322,8 @@ def test_return_type_checking_in_frame_and_compiled(tmp_path: Path) -> None:
     assert len(rt._frame_stack) == 1
     assert rt._frame_stack[0].call_name == "checked_fn"
     assert ip.user_ns["n"] == -3
-    assert any("TypeError" in m["content"] and "$checked_fn" in m["content"] for m in dh.msgs)
+    assert any("↳ `$checked_fn(n)" in m["content"] for m in dh.msgs)
+    assert "TypeError" in capsys.readouterr().out
     ip.run_cell("%revert")
 
     unload_ipython_extension(ip)
@@ -3120,6 +3123,45 @@ def test_return_submitted_from_bottom_composer_below_footer_saves_and_cleans(tmp
     assert "mu = sum(xs) / len(xs)" in saved.cells[0].source
     res2 = ip.run_cell("$stats.zscore([10.0, 20.0, 30.0])")
     assert len(res2) == 3 and abs(res2[1]) < 1e-9
+
+
+def test_error_unfold_traceback_maps_to_notebook_lines(tmp_path: Path) -> None:
+    """Auto-unfold error tracebacks hide runtime/cache paths and point directly to the notebook cell & line (including `%return`)."""
+    from litlib.resolver import clean_notebook, messages_to_notebook, write_notebook
+
+    nb_dir = tmp_path / "notebooks" / "ml"
+    nb_dir.mkdir(parents=True)
+    write_notebook(
+        clean_notebook(
+            messages_to_notebook(
+                [
+                    {
+                        "msg_type": "code",
+                        "content": (
+                            "import math\n"
+                            "exps = [math.exp(x) for x in logits]\n"
+                            "%return [round(e / sum(exps), 3) for e in exps]"
+                        ),
+                    }
+                ],
+                inputs_spec="logits",
+            )
+        ),
+        nb_dir / "softmax.ipynb",
+    )
+
+    rt = LitlibRuntime(root_dir=tmp_path)
+    from litlib.runtime.bridge import _LitlibPendingUnfold
+
+    with pytest.raises(_LitlibPendingUnfold) as ei:
+        rt.call("ml.softmax", [1000.0, 1001.0])
+    tb = ei.value.tb
+    assert "in $ml.softmax, line 2:" in tb
+    assert "exps = [math.exp(x) for x in logits]" in tb
+    assert "LitlibRuntime.py" not in tb
+    assert ".litlib_cache" not in tb
+    assert "_litlib_entry" not in tb
+
 
 
 
