@@ -68,6 +68,8 @@ class _FramesMixin:
         call_return_type: str | None = None,
         is_edit: bool,
         error_summary: str | None = None,
+        error_tb: str = "",
+        error_cell_idx: int | None = None,
         force_replay: bool = False,
         explicit_edit: bool = False,
         raw_call_name: str = "",
@@ -126,6 +128,7 @@ class _FramesMixin:
         footer_msgid: str | None = None
         focus_msgid: str | None = None
         had_inputs_cell = False
+        attached_error = False
         footer_text = f"#### ↰ `${call_name}`"
         if self.dh.available:
             eff_ret_disp = call_return_type or existing_ret_type
@@ -182,17 +185,34 @@ class _FramesMixin:
 
                 first_code_mid: str | None = None
                 first_body_mid: str | None = None
+                failing_mid: str | None = None
                 updated_inputs = False
                 # Find the last code cell containing `%return` so `$!fn(...) -> NewType` updates its `-> T` cleanly
                 last_ret_idx = -1
-                if explicit_edit and call_return_type:
-                    for i_m in range(len(existing_msgs) - 1, -1, -1):
-                        if existing_msgs[i_m]["msg_type"] == "code" and any(
+                code_msg_indices: list[int] = []
+                for i_m, m_item in enumerate(existing_msgs):
+                    if m_item["msg_type"] == "code":
+                        code_msg_indices.append(i_m)
+                        if any(
                             parse_return_line(ln) is not None
-                            for ln in str(existing_msgs[i_m]["content"]).splitlines()
+                            for ln in str(m_item["content"]).splitlines()
                         ):
                             last_ret_idx = i_m
-                            break
+                err_target_msg_idx: int | None = None
+                err_output_json: str = ""
+                if error_summary and code_msg_indices:
+                    if error_cell_idx is not None and 1 <= error_cell_idx <= len(code_msg_indices):
+                        err_target_msg_idx = code_msg_indices[error_cell_idx - 1]
+                    elif last_ret_idx != -1:
+                        err_target_msg_idx = last_ret_idx
+                    else:
+                        err_target_msg_idx = code_msg_indices[-1]
+                    err_output_json = _LitlibCard(
+                        f"↳ ${call_name} — {error_summary}",
+                        "",
+                        tone="rose",
+                        traceback_text=error_tb,
+                    ).to_output_json()
                 for m_idx, cell_msg in enumerate(existing_msgs):
                     cell_content = cell_msg["content"]
                     is_in_cell = cell_msg["msg_type"] == "code" and parse_inputs_cell(cell_content) is not None
@@ -205,14 +225,15 @@ class _FramesMixin:
                             new_first = f"%inputs {inputs_spec}".strip() if first_ln.startswith("%inputs") else f"# inputs: {inputs_spec}".rstrip()
                             cell_content = "\n".join([new_first, *cell_lines[1:]]) if len(cell_lines) > 1 else new_first
                         updated_inputs = True
-                    if m_idx == last_ret_idx and call_return_type:
+                    if explicit_edit and m_idx == last_ret_idx and call_return_type:
                         cell_content = self._rewrite_return_cell_type(cell_content, call_return_type)
+                    cell_output = err_output_json if (err_target_msg_idx == m_idx and err_output_json) else cell_msg["output"]
                     mid = await self.dh.add_msg(
                         cell_content,
                         msg_type=cell_msg["msg_type"],
                         msgid=anchor,
                         position="after",
-                        output=cell_msg["output"],
+                        output=cell_output,
                         exported=cell_msg["exported"],
                         skipped=cell_msg["skipped"],
                         i_collapsed=cell_msg["i_collapsed"],
@@ -222,6 +243,9 @@ class _FramesMixin:
                         meta={"litlib_frame": fid, "litlib_role": "inputs" if is_in_cell else "body"},
                     )
                     inserted.append(mid)
+                    if err_target_msg_idx == m_idx and err_output_json:
+                        failing_mid = mid
+                        attached_error = True
                     if cell_msg["msg_type"] == "code":
                         if first_code_mid is None:
                             first_code_mid = mid
@@ -237,7 +261,7 @@ class _FramesMixin:
                     meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": call_name},
                 )
                 inserted.append(footer_msgid)
-                focus_msgid = first_body_mid or first_code_mid or header_msgid
+                focus_msgid = failing_mid or first_body_mid or first_code_mid or header_msgid
             else:
                 # Fresh minimal scaffold:
                 # - `inputs_style="meta"` (default): 3 cells [header, body, footer] (inputs stored in metadata)
@@ -325,7 +349,7 @@ class _FramesMixin:
             else (f"↳ Editing ${call_name} inline" if is_edit else f"↳ Building ${call_name} inline")
         )
         detail = "" if error_summary else f"Isolated scope bound: {', '.join(inputs_bound.keys()) or '(no args)'}. Run %return <expr> when ready."
-        return _LitlibCard(title, detail, tone=tone)
+        return _LitlibCard(title, detail, tone=tone, traceback_text=error_tb, attached_to_cell=attached_error)
 
     async def _aclear_caller_banner(self, caller_msgid: str | None, frame_id: str) -> None:
         """Remove our transient `_LitlibCard` + `_LitlibPause` outputs from `caller_msgid`."""

@@ -596,8 +596,10 @@ def test_inline_auto_unfold_on_error_including_nested_calls(tmp_path: Path, caps
     assert rt._frame_stack[0].call_name == "inner"
     assert ip.user_ns["n"] == 0
     assert any("↳ `$inner(n)`" in m["content"] for m in dh.msgs)
-    err_out = capsys.readouterr().out
-    assert "ZeroDivisionError" in err_out and "in $inner, cell 2, line 1:" in err_out
+    # Error card attaches directly to the failing unfolded cell (`val = 100 / n`), NOT as clutter on `$outer(0)`!
+    failing_cell = next(m for m in dh.msgs if "val = 100 / n" in m["content"])
+    assert "ZeroDivisionError" in failing_cell["output"] and "in $inner, cell 2, line 1:" in failing_cell["output"]
+    assert dh.browser_scripts and json.dumps(failing_cell["id"]) in dh.browser_scripts[-1]
 
 
 def test_revert_full_slice_and_crash_recovery(tmp_path: Path) -> None:
@@ -1323,7 +1325,8 @@ def test_return_type_checking_in_frame_and_compiled(tmp_path: Path, capsys: pyte
     assert rt._frame_stack[0].call_name == "checked_fn"
     assert ip.user_ns["n"] == -3
     assert any("↳ `$checked_fn(n)" in m["content"] for m in dh.msgs)
-    assert "TypeError" in capsys.readouterr().out
+    failing_ret = next(m for m in dh.msgs if "%return (n * 2" in m["content"])
+    assert "TypeError" in failing_ret["output"]
     ip.run_cell("%revert")
 
     unload_ipython_extension(ip)

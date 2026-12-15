@@ -264,21 +264,22 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
                 bound[p.name] = val
         return bound
 
-    def _format_clean_traceback(self, exc: BaseException, call_name: str, nb_path: Path) -> str:
-        """Format a concise, notebook-native traceback (stripping runtime plumbing and mapping compiled lines to notebook cells/lines)."""
+    def _format_clean_traceback(self, exc: BaseException, call_name: str, nb_path: Path) -> tuple[str, int | None]:
+        """Format a concise, notebook-native traceback and return `(clean_tb, failing_code_cell_idx)` (1-based in `nb_path`)."""
         frames = traceback.extract_tb(exc.__traceback__)
         compiled_root = (self.root_dir / ".litlib_cache" / "compiled").resolve()
         runtime_dir = Path(__file__).resolve().parent
+        target_nb_resolved = nb_path.resolve()
 
-        def _map_notebook_line(nb_file: Path, compiled_line: str) -> tuple[str, str]:
-            """Map a compiled source line back to `(location_label, original_nb_line)` in `nb_file`."""
+        def _map_notebook_line(nb_file: Path, compiled_line: str) -> tuple[str, str, int | None]:
+            """Map a compiled source line back to `(location_label, original_nb_line, 1-based code_cell_idx)` in `nb_file`."""
             target = compiled_line.strip()
             if not nb_file.is_file() or not target:
-                return "", target
+                return "", target, None
             try:
                 msgs = notebook_to_messages(read_notebook(nb_file))
             except Exception:
-                return "", target
+                return "", target, None
             code_cells = [str(m.get("content") or "") for m in msgs if m.get("msg_type", "code") == "code"]
             alt_ret = ("%return " + target[len("return ") :]).strip() if target.startswith("return ") else None
             multi = len(code_cells) > 1
@@ -287,10 +288,11 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
                     s_ln = raw_ln.strip()
                     if s_ln == target or (alt_ret is not None and s_ln.startswith(alt_ret)):
                         loc = f"cell {c_idx}, line {l_idx}" if multi else f"line {l_idx}"
-                        return loc, s_ln
-            return "", alt_ret or target
+                        return loc, s_ln, c_idx
+            return "", alt_ret or target, None
 
         out_lines: list[str] = []
+        failing_cell_idx: int | None = None
         for fs in frames:
             try:
                 fpath = Path(fs.filename).resolve()
@@ -310,7 +312,9 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
                     pass
             if mapped_nb is not None:
                 cname, mapped_path = mapped_nb
-                loc, orig_line = _map_notebook_line(mapped_path, src_line)
+                loc, orig_line, c_idx = _map_notebook_line(mapped_path, src_line)
+                if c_idx is not None and mapped_path.resolve() == target_nb_resolved:
+                    failing_cell_idx = c_idx
                 fn_part = f" in {fs.name}" if fs.name not in ("_litlib_entry", "<module>") else ""
                 loc_part = f", {loc}" if loc else f", line {fs.lineno}"
                 out_lines.append(f"in ${cname}{loc_part}{fn_part}:")
@@ -320,7 +324,7 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
                 out_lines.append(f'File "{fs.filename}", line {fs.lineno}, in {fs.name}:')
                 if src_line:
                     out_lines.append(f"  {src_line}")
-        return "\n".join(out_lines)
+        return "\n".join(out_lines), failing_cell_idx
 
     def call(
         self,
@@ -374,6 +378,7 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
             compiled = compile_notebook(nb_path, self.root_dir, notebooks_dir=self.config.notebooks_dir)
             entry_fn = load_compiled_entry(compiled, runtime=self)
         except Exception as exc:
+            clean_tb, err_cell_idx = self._format_clean_traceback(exc, call_name, nb_path)
             raise _LitlibPendingUnfold(
                 call_name,
                 nb_path,
@@ -387,7 +392,8 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
                 arg_types=_arg_types,
                 kw_types=_kw_types,
                 return_type=_return_type,
-                tb=self._format_clean_traceback(exc, call_name, nb_path),
+                tb=clean_tb,
+                error_cell_idx=err_cell_idx,
             ) from exc
 
         self._validate_call_args(call_name, entry_fn, args, kwargs)
@@ -404,6 +410,7 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
         except _LitlibPendingUnfold:
             raise  # the innermost failing `$call` unfolds, once
         except Exception as exc:
+            clean_tb, err_cell_idx = self._format_clean_traceback(exc, call_name, nb_path)
             raise _LitlibPendingUnfold(
                 call_name,
                 nb_path,
@@ -417,7 +424,8 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
                 arg_types=_arg_types,
                 kw_types=_kw_types,
                 return_type=_return_type,
-                tb=self._format_clean_traceback(exc, call_name, nb_path),
+                tb=clean_tb,
+                error_cell_idx=err_cell_idx,
             ) from exc
         finally:
             self._call_depth -= 1
@@ -493,20 +501,24 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
                 call_return_type=p.return_type,
                 is_edit=p.is_edit,
                 error_summary=err,
+                error_tb=p.tb,
+                error_cell_idx=p.error_cell_idx,
                 force_replay=not p.top,
                 explicit_edit=_edit,
                 raw_call_name=name,
             )
-            if not p.top:
-                card = _LitlibCard(
-                    f"↳ ${p.call_name} — {err or 'missing sub-notebook'}",
-                    "",
-                    tone="rose",
-                    traceback_text=p.tb,
-                )
-            elif p.tb:
-                card.traceback_text = p.tb
-            show_banner = (not self.dh.available) or bool(err) or bool(p.tb) or (not p.top)
+            attached_err = bool(getattr(card, "attached_to_cell", False))
+            if not attached_err:
+                if not p.top:
+                    card = _LitlibCard(
+                        f"↳ ${p.call_name} — {err or 'missing sub-notebook'}",
+                        "",
+                        tone="rose",
+                        traceback_text=p.tb,
+                    )
+                elif p.tb:
+                    card.traceback_text = p.tb
+            show_banner = (not self.dh.available) or ((bool(err) or bool(p.tb) or (not p.top)) and not attached_err)
             frame = self._frame_stack[-1] if self._frame_stack else None
             need_pause = bool(frame is not None and (frame.replay_caller or frame.direct_parent_return))
             if self._pause_exc_registered:

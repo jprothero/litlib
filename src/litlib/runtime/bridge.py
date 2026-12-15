@@ -147,6 +147,7 @@ class _LitlibPendingUnfold(Exception):
         kw_types: dict[str, str] | None = None,
         return_type: str | None = None,
         tb: str = "",
+        error_cell_idx: int | None = None,
     ) -> None:
         why = f" after {type(exc).__name__}: {exc}" if exc is not None else ""
         super().__init__(f"${call_name} needs an inline unfold{why}; run it from a top-level cell")
@@ -155,6 +156,7 @@ class _LitlibPendingUnfold(Exception):
         self.arg_types = arg_types
         self.kw_types = dict(kw_types) if kw_types else {}
         self.return_type = return_type
+        self.error_cell_idx = error_cell_idx
 
 def _run_now(coro: Any) -> Any:
     """Run `coro` from sync code when no event loop is running here; otherwise refuse rather than deadlock."""
@@ -168,11 +170,24 @@ def _run_now(coro: Any) -> Any:
 class _LitlibCard:
     """Compact inline HTML banner returned when entering/exiting an inline frame."""
 
-    def __init__(self, title: str, detail: str = "", *, tone: str = "indigo", traceback_text: str = "") -> None:
+    def __init__(self, title: str, detail: str = "", *, tone: str = "indigo", traceback_text: str = "", attached_to_cell: bool = False) -> None:
         self.title = title
         self.detail = detail
         self.tone = tone
         self.traceback_text = traceback_text
+        self.attached_to_cell = attached_to_cell
+
+    def to_output_json(self) -> str:
+        """Serialize as a Jupyter `display_data` output list so SolveIt renders the card directly under a code cell."""
+        return json.dumps(
+            [
+                {
+                    "output_type": "display_data",
+                    "data": {"text/html": self._repr_html_(), "text/plain": repr(self)},
+                    "metadata": {},
+                }
+            ]
+        )
 
     def __repr__(self) -> str:
         base = f"{self.title}" + (f" — {self.detail}" if self.detail else "")
