@@ -81,6 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--force", action="store_true", help="Overwrite even non-auto-exported .py files")
     p_exp.add_argument("-n", "--dry-run", action="store_true", help="Preview files without writing")
     p_exp.add_argument("--no-pyproject", action="store_true", help="Do not scaffold a minimal pyproject.toml")
+    p_exp.add_argument("-v", "--verbose", action="store_true", help="List every written/pruned file")
     p_exp.add_argument("--dir", default=".", help="Workspace directory")
 
     p_docs = sub.add_parser(
@@ -262,11 +263,13 @@ def main(argv: list[str] | None = None) -> int:
             scaffold_pyproject=not bool(args.no_pyproject),
         )
         verb = "Would export" if args.dry_run else "Exported"
-        print(f"{verb} {len(res['written'])} file(s) for `{res['package']}` -> {res['out_dir']}")
-        for f in res["written"]:
-            print(f"  + {f}")
-        for f in res["pruned"]:
-            print(f"  - {f} (pruned stale)")
+        n_w = len(res["written"])
+        print(f"{verb} `{res['package']}` -> {res['out_dir']}/src/{res['package']}/ ({n_w} file{'s' if n_w != 1 else ''})")
+        if args.verbose or args.dry_run:
+            for f in res["written"]:
+                print(f"  + {f}")
+            for f in res["pruned"]:
+                print(f"  - {f} (pruned stale)")
         return 0
 
     if args.command == "docs":

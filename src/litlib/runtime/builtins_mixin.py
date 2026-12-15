@@ -15,7 +15,7 @@ from ..resolver.compiler import compile_notebook
 from ..resolver.move import move_notebooks, rewrite_call_refs
 from ..resolver.paths import call_name_from_path, iter_notebooks, iter_prefix_notebooks, resolve_notebook_path, resolve_relative_prefix
 from ..transform.parsers import parse_inputs_cell, parse_inputs_spec, parse_return_line
-from .bridge import _COMPLETER_DOLLAR_RE, _LitlibMessage, _run_now
+from .bridge import _COMPLETER_DOLLAR_RE, _LitlibMessage, _LitlibResult, _run_now
 
 from pathlib import Path
 from typing import Any
@@ -170,9 +170,9 @@ class _BuiltinsMixin:
         "mv": ("(src: str, dst: str, dry_run: bool = False, force: bool = False)", "Move/rename a sub-notebook or folder, rewriting $ callers and refreshing the index."),
         "archive": ("(patterns: list[str] | str, restore: bool = False, dry_run: bool = False, force: bool = False)", "Archive matching notebooks into notebooks/_archive/ (or restore=True to bring back)."),
         "clean": ("(paths: list[str] | None = None)", "Strip volatile outputs/metadata from notebooks while preserving SolveIt & litlib metadata."),
-        "export": ("(namespace: str, out_dir: str = '.', force: bool = False, dry_run: bool = False)", "Export notebooks/<namespace>/ into a standalone zero-litlib Python package (relative paths resolve from workspace root)."),
+        "export": ("(namespace: str, out_dir: str = '.', force: bool = False, dry_run: bool = False, verbose: bool = False)", "Export notebooks/<namespace>/ into a standalone zero-litlib Python package (relative paths resolve from workspace root)."),
         "docs": ("(namespace: str = '*', out_dir: str | None = None, spec_out: str | None = None, check: bool = False, item: str | None = None, build: bool = False)", "Render clean Markdown docs in SolveIt, emit fastship (ship.fast.ai) docs + llms.txt, or sync/check spec (default '*' for all notebooks)."),
-        "publish": ("(namespace: str, out_dir: str = '.', with_docs: bool = True, pypi: bool = False, run_tests: bool = False, create_repo: str | None = None, force: bool = False, dry_run: bool = False)", "Export package + build docs + optional pytest gate + CI/PyPI/Pages workflows + GitHub repo."),
+        "publish": ("(namespace: str, out_dir: str = '.', with_docs: bool = True, pypi: bool = False, run_tests: bool = False, create_repo: str | None = None, force: bool = False, dry_run: bool = False, verbose: bool = False)", "Export package + build docs + optional pytest gate + CI/PyPI/Pages workflows + GitHub repo."),
     }
 
     @classmethod
@@ -213,23 +213,29 @@ class _BuiltinsMixin:
             restore = bool(kwargs.pop("restore", rest_args[0] if len(rest_args) > 0 else False))
             dry_run = bool(kwargs.pop("dry_run", rest_args[1] if len(rest_args) > 1 else False))
             force = bool(kwargs.pop("force", rest_args[2] if len(rest_args) > 2 else False))
+            verbose = bool(kwargs.pop("verbose", False))
             fn = restore_notebooks if restore else archive_notebooks
             res = fn(self.root_dir, pat_list, notebooks_dir=self.config.notebooks_dir, dry_run=dry_run, force=force)
             if not dry_run and (res.get("moved") or res.get("restored")):
                 self.index.refresh()
-            return res
+            n_items = len(res.get("restored" if restore else "moved") or [])
+            verb = ("Would restore" if dry_run else "Restored") if restore else ("Would archive" if dry_run else "Archived")
+            return _LitlibResult(res, f"{verb} {n_items} notebook(s).", verbose=verbose)
         if cmd == "clean":
             paths = args[0] if args else kwargs.get("paths")
+            verbose = bool(kwargs.get("verbose", False))
             if paths:
                 path_list = [paths] if isinstance(paths, (str, Path)) else list(paths)
                 targets = [self._resolve_workspace_path(p) for p in path_list]
             else:
                 targets = iter_notebooks(self.root_dir, self.config.notebooks_dir)
             cleaned = sum(1 for p in targets if p.is_file() and clean_notebook_file(p))
-            return {"cleaned": cleaned, "total": len(targets)}
+            res = {"cleaned": cleaned, "total": len(targets)}
+            return _LitlibResult(res, f"Cleaned {cleaned}/{len(targets)} notebook(s).", verbose=verbose)
         if cmd == "export":
             ns = args[0] if args else kwargs.pop("namespace")
             raw_out = args[1] if len(args) > 1 else kwargs.pop("out_dir", ".")
+            verbose = bool(kwargs.pop("verbose", False))
             out_path = self._resolve_workspace_path(raw_out)
             rest = args[2:]
             res = export_namespace(self.root_dir, ns, out_path, *rest, notebooks_dir=self.config.notebooks_dir, **kwargs)
@@ -237,7 +243,20 @@ class _BuiltinsMixin:
                 src_dir = self.ensure_src_on_path(res["out_dir"])
                 if src_dir is not None:
                     res["importable_from"] = str(src_dir)
-            return res
+            pkg = res["package"]
+            n_total = len(res.get("written") or []) + len(res.get("unchanged") or [])
+            n_written = len(res.get("written") or [])
+            try:
+                rel_pkg = (Path(res["out_dir"]) / "src" / pkg).resolve().relative_to(self.root_dir.resolve()).as_posix() + "/"
+            except ValueError:
+                rel_pkg = f"{res['out_dir']}/src/{pkg}/"
+            if res.get("dry_run"):
+                summary = f"Would export {pkg} -> {rel_pkg} ({n_total} file{'s' if n_total != 1 else ''})"
+            elif n_written == 0:
+                summary = f"{pkg} is up to date -> {rel_pkg} ({n_total} file{'s' if n_total != 1 else ''}, importable now)"
+            else:
+                summary = f"Exported {pkg} -> {rel_pkg} ({n_written} file{'s' if n_written != 1 else ''}, importable now)"
+            return _LitlibResult(res, summary, verbose=verbose)
         if cmd == "docs":
             ns = args[0] if args else kwargs.pop("namespace", "*")
             out_dir = args[1] if len(args) > 1 else kwargs.pop("out_dir", None)
@@ -264,6 +283,7 @@ class _BuiltinsMixin:
         if cmd == "publish":
             ns = args[0] if args else kwargs.pop("namespace")
             raw_out = args[1] if len(args) > 1 else kwargs.pop("out_dir", ".")
+            verbose = bool(kwargs.pop("verbose", False))
             out_path = self._resolve_workspace_path(raw_out)
             rest = args[2:]
             res = publish_namespace(self.root_dir, ns, out_path, *rest, notebooks_dir=self.config.notebooks_dir, **kwargs)
@@ -271,7 +291,13 @@ class _BuiltinsMixin:
                 src_dir = self.ensure_src_on_path(res["out_dir"])
                 if src_dir is not None:
                     res["importable_from"] = str(src_dir)
-            return res
+            pkg = res["package"]
+            n_exp = len((res.get("export") or {}).get("written") or []) + len((res.get("export") or {}).get("unchanged") or [])
+            verb = "Would publish" if res.get("dry_run") else "Published"
+            extras = [f"{n_exp} file{'s' if n_exp != 1 else ''}"]
+            if res.get("docs"):
+                extras.append(f"{res['docs']['pages']} doc pages")
+            return _LitlibResult(res, f"{verb} {pkg} -> {res['out_dir']} ({', '.join(extras)})", verbose=verbose)
         if cmd == "mv":
             src_arg = args[0] if args else kwargs.pop("src")
             dst_arg = args[1] if len(args) > 1 else kwargs.pop("dst")
