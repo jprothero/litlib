@@ -310,6 +310,35 @@ class DialogHelperBridge:
             topEl.scrollIntoView({block: "start", behavior: "auto"});
             topEl.style.scrollMarginTop = prevMargin;
         }
+        function _isEmptyComposerFocus() {
+            const ae = document.activeElement;
+            if (!ae || ae === document.body) return true;
+            if (ae.closest && ae.closest(".ace_editor")) {
+                try {
+                    const ed = window.ace && ace.edit(ae.closest(".ace_editor"));
+                    return !ed || !ed.getValue();
+                } catch (e) {}
+            }
+            if ("value" in ae) return !(ae.value || "").length;
+            return true;
+        }
+        function _applyFocus(el, inView) {
+            const ae = document.activeElement;
+            if (ae && ae !== document.body && !el.contains(ae)) {
+                try { if (typeof exitEditMode === "function") exitEditMode(); } catch (e) {}
+                try { if (typeof ae.blur === "function") ae.blur(); } catch (e) {}
+            }
+            selectMsg($(el), {centered: !topId && !inView});
+            if (wantEdit) {
+                enterEditMode();
+                if (!el.contains(document.activeElement)) {
+                    const inp = el.querySelector(".ace_text-input, textarea, [contenteditable='true']");
+                    if (inp && typeof inp.focus === "function") inp.focus();
+                }
+            } else {
+                exitEditMode();
+            }
+        }
         function focusTarget() {
             if (!document.hasFocus()) return;
             const el = document.getElementById(id);
@@ -321,9 +350,18 @@ class DialogHelperBridge:
             const vh = window.innerHeight || document.documentElement.clientHeight;
             const r = el.getBoundingClientRect();
             const inView = r.top >= 56 && r.bottom <= vh - 24;
-            selectMsg($(el), {centered: !topId && !inView});
-            if (wantEdit) enterEditMode();
-            else exitEditMode();
+            _applyFocus(el, inView);
+            if (wantEdit) {
+                for (const delay of [140, 320]) {
+                    setTimeout(() => {
+                        if (!document.hasFocus()) return;
+                        const cur = document.getElementById(id);
+                        if (!cur || cur.contains(document.activeElement)) return;
+                        if (!_isEmptyComposerFocus()) return;
+                        _applyFocus(cur, true);
+                    }, delay);
+                }
+            }
             if (topId) {
                 alignTopIfNeeded();
                 setTimeout(alignTopIfNeeded, 120);
