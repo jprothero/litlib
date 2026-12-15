@@ -16,16 +16,16 @@
   <a href="notebooks/litlib/"><strong>Self-Hosted Source</strong></a>
 </p>
 
-Call any notebook under `notebooks/` like a Python function (`$stats.zscore(xs)`). If it doesn't exist yet — or hits a runtime error — `litlib` unfolds it **inline** right below your call with your live variables bound in a strictly isolated scope. Run `%return`, and it saves a git-clean `.ipynb`, compiles a fast callable, updates search, and folds back into a single line.
+Call any notebook under `notebooks/` like a Python function (`$ml.softmax(logits)`). If it doesn't exist yet — or hits a runtime error — `litlib` unfolds it **inline** right below your call in a strictly isolated scope (with `%debug`-style crash-time locals live in RAM and a native traceback under the failing cell). Run `%return`, and it saves a git-clean `.ipynb`, compiles a fast callable, updates search, and folds back into a single line.
 
-When you're ready to reuse or share it, `$_litlib.export("stats")` compiles `notebooks/stats/` into a standard Python package with **zero `litlib` runtime dependency** — immediately importable (`from stats import zscore`) right in your next cell — and `litlib docs` builds a plug-and-play [`fastship`](https://ship.fast.ai) docs site + `llms.txt`.
+When you're ready to reuse or share it, `$_litlib.export("ml")` compiles `notebooks/ml/` into a standard Python package with **zero `litlib` runtime dependency** — immediately importable (`from ml import softmax`, ready for SolveIt `&softmax` tools, `pytest`, or scripts) right in your next cell — and `litlib docs` builds a plug-and-play [`fastship`](https://ship.fast.ai) docs site + `llms.txt`.
 
 > **Controller dialog vs. `litlib`:** A controller dialog orchestrates separate notebooks side by side. `litlib` is for when you're working **inline in one dialog** and want pieces of your exploration to graduate into a real, composable Python library + `fastship` docs — without switching tabs or copy-pasting into `.py` files.
 >
 > **Self-hosted proof:** `litlib` itself is built this way ([`notebooks/litlib/`](notebooks/litlib/), 27 pure-`$` notebooks) and exports its own `src/litlib/` package via `litlib export litlib` — verified in CI by a byte-for-byte `Stage-1 == Stage-2` fixed point.
 
 <p align="center">
-  <img alt="litlib inline creation, auto-unfold debugging, and namespace search in SolveIt" src="https://raw.githubusercontent.com/jprothero/litlib/main/assets/demo.gif" width="860" />
+  <img alt="litlib inline creation, %debug-style auto-unfold on OverflowError, and instant export to standalone Python in SolveIt" src="https://raw.githubusercontent.com/jprothero/litlib/main/assets/demo.gif" width="860" />
 </p>
 
 ## Quickstart
@@ -41,9 +41,9 @@ litlib init                 # sets up notebooks/ + managed CRAFT.ipynb cells
 
 ## Why `litlib`
 
-- **Build & debug inline — zero tab-switching:** Call `$clean_pos(raw)` or `$!clean_pos(raw)` to author, edit, or auto-debug sub-notebooks inline with live DataFrames and tensors already in RAM — no `import_dlg`, no pickling, no browser extension.
-- **Strict scope isolation & cheaper AI dialogs:** Sub-notebooks can't silently read parent globals or leak scratch variables. Your Q&A prompts, plots, and checks stay colocated in each `.ipynb` (mark core cells `#| export` / SolveIt Export) so your main dialog stays short and clean.
-- **Standalone Python + [`fastship`](https://ship.fast.ai) docs in one step:** `$_litlib.export("stats")` emits a pure-Python package (functions, hoisted classes, `SimpleNamespace` modules) with **zero `litlib` dependency** and puts `src/` on `sys.path` immediately (`from stats import zscore` works in the next cell). `litlib docs` generates `ship.fast.ai`-style HTML docs, `llms.txt`, and auto-synced agent specs; `litlib publish` wires pytest, GitHub Actions, PyPI, and Pages.
+- **Build & `%debug` inline — zero tab-switching:** Call `$ml.softmax(logits)` or `$!ml.softmax(logits)` to author or edit sub-notebooks inline with live DataFrames and tensors already in RAM. On a runtime error, `litlib` unfolds the failing notebook with a native traceback right under the culprit cell and crash-time locals live in RAM — no `import_dlg`, no pickling, no browser extension.
+- **Strict scope isolation & live `%arg`:** Sub-notebooks can't silently read parent globals (helpful `NameError` hint tells you when a variable lives in the parent scope, and `%arg temp = 1.0` pulls it in live without abandoning your edit). Notes, prompts, and scratch checks stay colocated in each `.ipynb` so your main dialog stays short and clean.
+- **Standalone Python + [`fastship`](https://ship.fast.ai) docs in one step:** `$_litlib.export("ml")` emits a pure-Python package (functions, hoisted classes, `SimpleNamespace` modules) with **zero `litlib` dependency** and puts `src/` on `sys.path` immediately (`from ml import softmax` works in the next cell — usable with SolveIt `&tool`, `pytest`, or scripts). `litlib docs` generates `ship.fast.ai`-style HTML docs, `llms.txt`, and auto-synced agent specs; `litlib publish` wires pytest, GitHub Actions, PyPI, and Pages.
 - **Built-in discovery & optional inline types:** Folder-as-namespace (`notebooks/stats/zscore.ipynb` ↔ `$stats.zscore`), BM25 + subtoken search (`$"..."`, `Ctrl+Space`), and call-site type checks (`$scale(xs: list[float], factor: float = 2.0) -> list[float]`).
 
 ---
@@ -51,17 +51,17 @@ litlib init                 # sets up notebooks/ + managed CRAFT.ipynb cells
 ## The 30-Second Loop
 
 ```python
-xs = [1.0, 2.0, 3.0]
-zs = $stats.zscore(xs: list[float]) -> list[float]
+logits = [2.0, 1.0, 0.0]
+$ml.softmax(logits)
 ```
 
-1. **Unfolds inline** because `notebooks/stats/zscore.ipynb` doesn't exist yet — `xs` is bound live in an isolated Python scope right below your call.
-2. **Iterate with SolveIt** using code, notes, plots, and AI prompts; toggle SolveIt's **Export** flag (`#| export`) on the cells you want compiled.
-3. **Run `%return [(x - mu) / std for x in xs] -> list[float]`** — validates types, saves a git-clean `.ipynb`, compiles & indexes it, collapses the inline cells, and binds `zs` in your dialog.
+1. **Unfolds inline** because `notebooks/ml/softmax.ipynb` doesn't exist yet — `logits` is bound live in an isolated Python scope right below your call.
+2. **Iterate with SolveIt** using code, notes, plots, and AI prompts; run `%return [round(e / sum(exps), 3) for e in exps]` to save a git-clean `.ipynb`, compile & index it, and fold back to `[0.665, 0.245, 0.09]`.
+3. **Hit an edge case (`$ml.softmax([1000.0, 1001.0])`):** `litlib` auto-unfolds inline with a native `OverflowError` traceback right under the failing cell and crash-time locals live in RAM. Subtract `max(logits)`, run `%return`, and it folds cleanly back to `[0.269, 0.731]`.
 4. **Graduate to a real package anytime:**
    ```python
-   $_litlib.export("stats")      # writes src/stats/zscore.py (zero litlib dependency)
-   from stats import zscore      # immediately importable in the very next cell
+   $_litlib.export("ml")         # writes src/ml/softmax.py (zero litlib dependency)
+   from ml import softmax        # immediately importable in the very next cell
    ```
 
 ---
