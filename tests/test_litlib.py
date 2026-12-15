@@ -598,7 +598,8 @@ def test_inline_auto_unfold_on_error_including_nested_calls(tmp_path: Path, caps
     assert any("↳ `$inner(n)`" in m["content"] for m in dh.msgs)
     # Error card attaches directly to the failing unfolded cell (`val = 100 / n`), NOT as clutter on `$outer(0)`!
     failing_cell = next(m for m in dh.msgs if "val = 100 / n" in m["content"])
-    assert "ZeroDivisionError" in failing_cell["output"] and "in $inner, cell 2, line 1:" in failing_cell["output"]
+    assert "ZeroDivisionError" in failing_cell["output"] and "$inner, cell 2, line 1" in failing_cell["output"]
+    assert "----> 1" in failing_cell["output"]
     assert dh.browser_scripts and json.dumps(failing_cell["id"]) in dh.browser_scripts[-1]
 
 
@@ -3224,7 +3225,9 @@ def test_error_unfold_seeds_debug_crash_locals(tmp_path: Path) -> None:
     assert len(err_outputs) == 1 and err_outputs[0]["output_type"] == "error"
     assert err_outputs[0]["ename"] == "OverflowError"
     assert err_outputs[0]["evalue"] == "math range error"
-    assert any("in $ml.softmax_debug, cell 2, line 1:" in ln for ln in err_outputs[0]["traceback"])
+    assert any("$ml.softmax_debug, cell 2, line 1" in ln for ln in err_outputs[0]["traceback"])
+    assert any("----> 1" in ln for ln in err_outputs[0]["traceback"])
+    assert any("\x1b[0;31m" in ln for ln in err_outputs[0]["traceback"])
     assert code_cells[1]["id"] in dh.browser_scripts[-1]
 
     # `%revert` cleanly restores parent scope and clears crash locals

@@ -17,6 +17,7 @@ import contextlib
 import inspect
 import io
 import json
+import re
 import time
 import uuid
 from pathlib import Path
@@ -214,14 +215,31 @@ class _FramesMixin:
                     ename, _, evalue = error_summary.partition(": ")
                     ename = ename.strip() or "Exception"
                     evalue = evalue.strip()
+                    _R, _C, _G, _BG, _Z = "\x1b[0;31m", "\x1b[0;36m", "\x1b[0;32m", "\x1b[1;32m", "\x1b[0m"
+                    pad = " " * max(2, 42 - len(ename))
                     tb_lines = [
-                        "-" * 75,
-                        f"{ename:<42}Traceback (most recent call last)",
+                        f"{_R}{'-' * 75}{_Z}",
+                        f"{_R}{ename}{_Z}{pad}Traceback (most recent call last)",
                     ]
-                    if error_tb.strip():
-                        tb_lines.extend(error_tb.rstrip().splitlines())
+                    last_lineno = ""
+                    for raw_ln in error_tb.rstrip().splitlines():
+                        if raw_ln.startswith("in $"):
+                            hdr = raw_ln.rstrip(":")
+                            m_lno = re.search(r"line (\d+)", hdr)
+                            last_lineno = m_lno.group(1) if m_lno else ""
+                            tb_lines.append(f"{_C}in {_G}{hdr[3:]}{_Z}")
+                        elif raw_ln.startswith("File "):
+                            hdr = raw_ln.rstrip(":")
+                            m_lno = re.search(r"line (\d+)", hdr)
+                            last_lineno = m_lno.group(1) if m_lno else ""
+                            tb_lines.append(f"{_C}{hdr}{_Z}")
+                        elif raw_ln.startswith("  ") and last_lineno:
+                            tb_lines.append(f"{_BG}----> {last_lineno}{_Z} {raw_ln[2:]}")
+                            last_lineno = ""
+                        else:
+                            tb_lines.append(raw_ln)
                     tb_lines.append("")
-                    tb_lines.append(f"{ename}: {evalue}" if evalue else ename)
+                    tb_lines.append(f"{_R}{ename}{_Z}: {evalue}" if evalue else f"{_R}{ename}{_Z}")
                     err_output_json = json.dumps(
                         [
                             {
