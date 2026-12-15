@@ -2997,7 +2997,8 @@ def test_isolated_scope_nameerror_hint(tmp_path: Path) -> None:
     assert len(notes) == 1
     assert "isolated scope" in notes[0]
     assert "`scale`" in notes[0]
-    assert "$!stats.zscore(xs, scale)" in notes[0]
+    assert "`%revert`" in notes[0]
+    assert "$stats.zscore(xs, scale)" in notes[0]
 
     # Genuine typo NOT in parent scope -> no misleading isolated-scope note!
     typo_err = NameError("name 'totally_unknown' is not defined", name="totally_unknown")
