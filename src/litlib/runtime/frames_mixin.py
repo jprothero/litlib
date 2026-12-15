@@ -126,7 +126,7 @@ class _FramesMixin:
         footer_msgid: str | None = None
         focus_msgid: str | None = None
         had_inputs_cell = False
-        footer_text = f"#### ↰ end `${call_name}` · `%return <expr>` · `%arg <name>` · `%revert`"
+        footer_text = f"#### ↰ end `${call_name}` (`%return` / `%revert`)"
         if self.dh.available:
             status_tag = f"error: {error_summary}" if error_summary else ("editing" if is_edit else "new")
             eff_ret_disp = call_return_type or existing_ret_type
