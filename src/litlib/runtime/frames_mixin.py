@@ -294,7 +294,6 @@ class _FramesMixin:
                     msg_type="note",
                     msgid=anchor,
                     position="after",
-                    skipped=1,
                     meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": call_name},
                 )
                 inserted.append(footer_msgid)
@@ -321,7 +320,6 @@ class _FramesMixin:
                     msg_type="note",
                     msgid=after_anchor,
                     position="after",
-                    skipped=1,
                     meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": call_name},
                 )
                 body_mid = await self.dh.add_msg(
@@ -747,6 +745,7 @@ class _FramesMixin:
                 # Collapse child cells FIRST so updating them cannot re-expand the collapsed heading!
                 for mid in all_frame_ids[1:]:
                     if mid == boundary_id:
+                        await self.dh.update_msg(mid, skipped=1)
                         continue
                     await self.dh.update_msg(mid, skipped=1, i_collapsed=1, o_collapsed=1)
                 await self.dh.update_msg(
