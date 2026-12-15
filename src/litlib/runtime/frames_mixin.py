@@ -384,6 +384,20 @@ class _FramesMixin:
 
         if footer_idx is not None:
             end_idx = footer_idx
+            # If the user submitted `%return` (or `%revert`) via SolveIt's bottom composer (below `#### ↰`),
+            # include everything up through `curr_mid` so those cells are both saved and cleaned up!
+            if curr_mid:
+                for i in range(footer_idx + 1, len(all_msgs)):
+                    mid = str(all_msgs[i].get("id") or "")
+                    if mid == frame.caller_msgid:
+                        break
+                    if mid == curr_mid:
+                        if include_all_inserted or any(
+                            parse_return_line(ln) is not None
+                            for ln in str(all_msgs[i].get("content") or "").splitlines()
+                        ):
+                            end_idx = i
+                        break
         else:
             end_idx = start_idx
             for i in range(start_idx + 1, len(all_msgs)):
@@ -412,6 +426,18 @@ class _FramesMixin:
             if str(m.get("id") or "") not in bookend_ids
             and (m.get("meta") or {}).get("litlib_role") not in ("header", "footer")
         ]
+        # If the user authored in another cell (e.g. SolveIt's bottom composer) and left the blank scaffold `body` cell empty, drop it
+        if len(to_save) > 1:
+            non_blank_body = [
+                m
+                for m in to_save
+                if not (
+                    (m.get("meta") or {}).get("litlib_role") == "body"
+                    and not str(m.get("content") or "").strip()
+                )
+            ]
+            if non_blank_body:
+                to_save = non_blank_body
         return to_save, all_ids
 
     async def aemit(

@@ -322,19 +322,30 @@ class DialogHelperBridge:
             if ("value" in ae) return !(ae.value || "").length;
             return true;
         }
+        function _focusEditorInside(el) {
+            const aceRoot = el.querySelector(".ace_editor");
+            if (aceRoot && window.ace) {
+                try { ace.edit(aceRoot).focus(); } catch (e) {}
+            }
+            if (!el.contains(document.activeElement)) {
+                const inp = el.querySelector(".ace_text-input, textarea, .cm-content, [contenteditable='true']");
+                if (inp && typeof inp.focus === "function") inp.focus();
+            }
+            return el.contains(document.activeElement);
+        }
         function _applyFocus(el, inView) {
             const ae = document.activeElement;
+            const alreadyHasEditor = !!el.querySelector(".ace_editor, .ace_text-input, textarea, .cm-content, [contenteditable='true']");
             if (ae && ae !== document.body && !el.contains(ae)) {
-                try { if (typeof exitEditMode === "function") exitEditMode(); } catch (e) {}
+                if (!alreadyHasEditor) {
+                    try { if (typeof exitEditMode === "function") exitEditMode(); } catch (e) {}
+                }
                 try { if (typeof ae.blur === "function") ae.blur(); } catch (e) {}
             }
             selectMsg($(el), {centered: !topId && !inView});
             if (wantEdit) {
-                enterEditMode();
-                if (!el.contains(document.activeElement)) {
-                    const inp = el.querySelector(".ace_text-input, textarea, [contenteditable='true']");
-                    if (inp && typeof inp.focus === "function") inp.focus();
-                }
+                if (!alreadyHasEditor) enterEditMode();
+                _focusEditorInside(el);
             } else {
                 exitEditMode();
             }

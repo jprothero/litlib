@@ -3091,6 +3091,38 @@ def test_percent_arg_pulls_parent_var_updates_signature_and_caller(tmp_path: Pat
     assert dh.read_msgid(m_rev)["content"] == "r2 = $stats.tmp_fn(xs)"  # type: ignore[index]
 
 
+def test_return_submitted_from_bottom_composer_below_footer_saves_and_cleans(tmp_path: Path) -> None:
+    """Submitting code + `%return` via SolveIt's bottom composer (appended below `#### ↰`) saves cleanly and removes the cell."""
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+    caller_src = "xs = [1.0, 2.0, 3.0]\n$stats.zscore(xs)"
+    m_call = dh.add_msg(caller_src, msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell(caller_src)
+    assert len(rt._frame_stack) == 1
+
+    # Simulate SolveIt's bottom composer appending a new cell at the VERY END (below `#### ↰`)
+    impl_src = (
+        "mu = sum(xs) / len(xs)\n"
+        "std = (sum((x - mu) ** 2 for x in xs) / len(xs)) ** 0.5\n"
+        "%return [(x - mu) / std for x in xs]"
+    )
+    m_bottom = dh.add_msg(impl_src, msg_type="code")  # appended after footer!
+    dh.current_id = m_bottom
+    val = ip.run_cell(impl_src)
+    assert len(val) == 3 and abs(val[1]) < 1e-9
+
+    # Caller cell is the ONLY cell remaining (header, blank body, footer, AND bottom-composer cell all removed!)
+    assert [m["id"] for m in dh.msgs] == [m_call]
+
+    # Saved notebook contains the real implementation (and NOT the unused blank scaffold cell) and runs cleanly!
+    saved = read_notebook(tmp_path / "notebooks" / "stats" / "zscore.ipynb")
+    assert len(saved.cells) == 1
+    assert "mu = sum(xs) / len(xs)" in saved.cells[0].source
+    res2 = ip.run_cell("$stats.zscore([10.0, 20.0, 30.0])")
+    assert len(res2) == 3 and abs(res2[1]) < 1e-9
+
+
+
 
 
 
