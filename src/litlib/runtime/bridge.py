@@ -148,6 +148,7 @@ class _LitlibPendingUnfold(Exception):
         return_type: str | None = None,
         tb: str = "",
         error_cell_idx: int | None = None,
+        crash_locals: dict[str, Any] | None = None,
     ) -> None:
         why = f" after {type(exc).__name__}: {exc}" if exc is not None else ""
         super().__init__(f"${call_name} needs an inline unfold{why}; run it from a top-level cell")
@@ -157,6 +158,7 @@ class _LitlibPendingUnfold(Exception):
         self.kw_types = dict(kw_types) if kw_types else {}
         self.return_type = return_type
         self.error_cell_idx = error_cell_idx
+        self.crash_locals = dict(crash_locals) if crash_locals else None
 
 def _run_now(coro: Any) -> Any:
     """Run `coro` from sync code when no event loop is running here; otherwise refuse rather than deadlock."""

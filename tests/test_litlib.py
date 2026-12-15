@@ -3164,6 +3164,73 @@ def test_error_unfold_traceback_maps_to_notebook_lines(tmp_path: Path) -> None:
     assert "LitlibRuntime.py" not in tb
     assert ".litlib_cache" not in tb
     assert "_litlib_entry" not in tb
+    assert ei.value.error_cell_idx == 1
+
+
+def test_error_unfold_seeds_debug_crash_locals(tmp_path: Path) -> None:
+    """Auto-unfolding on error seeds `%debug`-style crash-time locals (hoisted imports + intermediate vars + rebound inputs)."""
+    from litlib.resolver import clean_notebook, messages_to_notebook, write_notebook
+
+    nb_dir = tmp_path / "notebooks" / "ml"
+    nb_dir.mkdir(parents=True)
+    write_notebook(
+        clean_notebook(
+            messages_to_notebook(
+                [
+                    {
+                        "msg_type": "code",
+                        "content": (
+                            "import math\n"
+                            "def _helper(v):\n"
+                            "    return v * 2\n"
+                            "logits = [x + 1.0 for x in logits]\n"
+                            "peak = max(logits)"
+                        ),
+                    },
+                    {
+                        "msg_type": "code",
+                        "content": (
+                            "exps = [math.exp(x) for x in logits]\n"
+                            "%return [round(e / sum(exps), 3) for e in exps]"
+                        ),
+                    },
+                ],
+                inputs_spec="logits",
+            )
+        ),
+        nb_dir / "softmax_debug.ipynb",
+    )
+
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+    ip.user_ns["parent_only"] = "stay_hidden"
+    m_call = dh.add_msg("$ml.softmax_debug([1000.0, 1001.0])", msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell("$ml.softmax_debug([1000.0, 1001.0])")
+
+    assert len(rt._frame_stack) == 1
+    # Crash-time `%debug` state is live in isolated RAM:
+    assert "math" in ip.user_ns and ip.user_ns["math"].exp(0) == 1.0
+    assert callable(ip.user_ns["_helper"]) and ip.user_ns["_helper"](5) == 10
+    assert ip.user_ns["peak"] == 1002.0
+    assert ip.user_ns["logits"] == [1001.0, 1002.0]  # crash-time rebound value
+    # Internal compiler plumbing and parent-scope variables stay hidden:
+    assert "_litlib_entry" not in ip.user_ns
+    assert "parent_only" not in ip.user_ns
+    # Error card attached to cell 2 (the failing cell), NOT cell 1 or caller!
+    code_cells = [m for m in dh.msgs if m["id"] != m_call and m["msg_type"] == "code"]
+    assert len(code_cells) == 2
+    assert not code_cells[0].get("output")
+    assert "OverflowError" in (code_cells[1].get("output") or "")
+    assert code_cells[1]["id"] in dh.browser_scripts[-1]
+
+    # `%revert` cleanly restores parent scope and clears crash locals
+    ip.run_cell("%revert")
+    assert len(rt._frame_stack) == 0
+    assert ip.user_ns["parent_only"] == "stay_hidden"
+    assert "peak" not in ip.user_ns
+    assert "_helper" not in ip.user_ns
+    unload_ipython_extension(ip)
+
 
 
 

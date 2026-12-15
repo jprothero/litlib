@@ -264,6 +264,46 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
                 bound[p.name] = val
         return bound
 
+    def _extract_crash_locals(self, exc: BaseException, py_path: Path | None) -> dict[str, Any]:
+        """Capture crash-time hoisted module symbols + `_litlib_entry` locals (like `%debug`) for live inspection."""
+        if py_path is None:
+            return {}
+        try:
+            target = py_path.resolve()
+        except Exception:
+            return {}
+        matched_frame = None
+        tb = exc.__traceback__
+        while tb is not None:
+            fr = tb.tb_frame
+            try:
+                fpath = Path(fr.f_code.co_filename).resolve()
+            except Exception:
+                fpath = None
+            if fpath == target and fr.f_code.co_name in ("_litlib_entry", "<module>"):
+                matched_frame = fr
+            tb = tb.tb_next
+        if matched_frame is None:
+            return {}
+        out: dict[str, Any] = {}
+        # 1. Hoisted notebook imports, helper functions, and classes from the compiled module globals
+        for k, v in (matched_frame.f_globals or {}).items():
+            if not isinstance(k, str) or not k.isidentifier():
+                continue
+            if (k.startswith("__") and k.endswith("__")) or k == "_litlib_entry":
+                continue
+            if k == "annotations" and getattr(type(v), "__name__", "") == "_Feature":
+                continue
+            out[k] = v
+        # 2. Exact crash-time locals from `_litlib_entry` (rebound inputs + intermediate vars computed before the crash)
+        for k, v in (matched_frame.f_locals or {}).items():
+            if not isinstance(k, str) or not k.isidentifier():
+                continue
+            if (k.startswith("__") and k.endswith("__")) or k == "_litlib_entry":
+                continue
+            out[k] = v
+        return out
+
     def _format_clean_traceback(self, exc: BaseException, call_name: str, nb_path: Path) -> tuple[str, int | None]:
         """Format a concise, notebook-native traceback and return `(clean_tb, failing_code_cell_idx)` (1-based in `nb_path`)."""
         frames = traceback.extract_tb(exc.__traceback__)
@@ -374,11 +414,13 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
 
         # 2. Existing notebook -> compile, validate call-boundary args/types cleanly (no auto-unfold on bad call args!),
         #    then execute body (unfolding inline only if an error happens INSIDE the notebook body).
+        compiled = None
         try:
             compiled = compile_notebook(nb_path, self.root_dir, notebooks_dir=self.config.notebooks_dir)
             entry_fn = load_compiled_entry(compiled, runtime=self)
         except Exception as exc:
             clean_tb, err_cell_idx = self._format_clean_traceback(exc, call_name, nb_path)
+            crash_locals = self._extract_crash_locals(exc, compiled.py_path if compiled is not None else None)
             raise _LitlibPendingUnfold(
                 call_name,
                 nb_path,
@@ -394,6 +436,7 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
                 return_type=_return_type,
                 tb=clean_tb,
                 error_cell_idx=err_cell_idx,
+                crash_locals=crash_locals,
             ) from exc
 
         self._validate_call_args(call_name, entry_fn, args, kwargs)
@@ -411,6 +454,7 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
             raise  # the innermost failing `$call` unfolds, once
         except Exception as exc:
             clean_tb, err_cell_idx = self._format_clean_traceback(exc, call_name, nb_path)
+            crash_locals = self._extract_crash_locals(exc, compiled.py_path)
             raise _LitlibPendingUnfold(
                 call_name,
                 nb_path,
@@ -426,6 +470,7 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
                 return_type=_return_type,
                 tb=clean_tb,
                 error_cell_idx=err_cell_idx,
+                crash_locals=crash_locals,
             ) from exc
         finally:
             self._call_depth -= 1
@@ -503,6 +548,7 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
                 error_summary=err,
                 error_tb=p.tb,
                 error_cell_idx=p.error_cell_idx,
+                crash_locals=p.crash_locals,
                 force_replay=not p.top,
                 explicit_edit=_edit,
                 raw_call_name=name,

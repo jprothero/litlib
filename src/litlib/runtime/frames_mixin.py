@@ -70,6 +70,7 @@ class _FramesMixin:
         error_summary: str | None = None,
         error_tb: str = "",
         error_cell_idx: int | None = None,
+        crash_locals: dict[str, Any] | None = None,
         force_replay: bool = False,
         explicit_edit: bool = False,
         raw_call_name: str = "",
@@ -121,7 +122,10 @@ class _FramesMixin:
         eff_assign = None if (replay_caller or direct_parent_return) else assign_target
 
         fid = uuid.uuid4().hex[:8]
-        saved_ns = self._push_strict_ns(inputs_bound)
+        frame_ns = dict(inputs_bound)
+        if crash_locals:
+            frame_ns.update(crash_locals)
+        saved_ns = self._push_strict_ns(frame_ns)
 
         inserted: list[str] = []
         header_msgid: str | None = None
