@@ -327,36 +327,58 @@ class DialogHelperBridge:
             if ("value" in ae) return !(ae.value || "").length;
             return true;
         }
+        function _hasVisibleEditor(el) {
+            const nodes = el.querySelectorAll(".ace_editor, textarea, .cm-content, [contenteditable='true']");
+            for (const n of nodes) {
+                const r = n.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0 && n.offsetParent !== null) return true;
+            }
+            return false;
+        }
         function _focusEditorInside(el) {
             const aceRoot = el.querySelector(".ace_editor");
             if (aceRoot && window.ace) {
-                try { ace.edit(aceRoot).focus(); } catch (e) {}
+                const r = aceRoot.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0) {
+                    try { ace.edit(aceRoot).focus(); } catch (e) {}
+                }
             }
             if (!el.contains(document.activeElement)) {
-                const inp = el.querySelector(".ace_text-input, textarea, .cm-content, [contenteditable='true']");
-                if (inp && typeof inp.focus === "function") inp.focus();
+                const nodes = el.querySelectorAll(".ace_text-input, textarea, .cm-content, [contenteditable='true']");
+                for (const inp of nodes) {
+                    const r = inp.getBoundingClientRect();
+                    if ((r.width > 0 || r.height > 0 || inp.classList.contains("ace_text-input")) && typeof inp.focus === "function") {
+                        inp.focus();
+                        if (el.contains(document.activeElement)) break;
+                    }
+                }
             }
             return el.contains(document.activeElement);
         }
         function _applyFocus(el, inView) {
             const ae = document.activeElement;
-            const alreadyHasEditor = !!el.querySelector(".ace_editor, .ace_text-input, textarea, .cm-content, [contenteditable='true']");
+            const visibleEd = _hasVisibleEditor(el);
             if (ae && ae !== document.body && !el.contains(ae)) {
-                if (!alreadyHasEditor) {
+                if (!visibleEd) {
                     try { if (typeof exitEditMode === "function") exitEditMode(); } catch (e) {}
                 }
                 try { if (typeof ae.blur === "function") ae.blur(); } catch (e) {}
             }
             selectMsg($(el), {centered: !topId && !inView});
             if (wantEdit) {
-                if (!alreadyHasEditor) enterEditMode();
-                _focusEditorInside(el);
+                if (!visibleEd || !_focusEditorInside(el)) {
+                    enterEditMode();
+                    _focusEditorInside(el);
+                    setTimeout(() => {
+                        const cur = document.getElementById(id);
+                        if (cur && !cur.contains(document.activeElement)) _focusEditorInside(cur);
+                    }, 50);
+                }
             } else {
                 exitEditMode();
             }
         }
         function focusTarget() {
-            if (!document.hasFocus()) return;
             const el = document.getElementById(id);
             const waitEl = waitId ? document.getElementById(waitId) : el;
             if (!el || !waitEl) {
@@ -368,9 +390,8 @@ class DialogHelperBridge:
             const inView = r.top >= 56 && r.bottom <= vh - 24;
             _applyFocus(el, inView);
             if (wantEdit) {
-                for (const delay of [140, 320]) {
+                for (const delay of [140, 320, 600]) {
                     setTimeout(() => {
-                        if (!document.hasFocus()) return;
                         const cur = document.getElementById(id);
                         if (!cur || cur.contains(document.activeElement)) return;
                         if (!_isEmptyComposerFocus()) return;
