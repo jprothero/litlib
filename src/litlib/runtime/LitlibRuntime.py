@@ -448,15 +448,19 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
             elif p.tb:
                 card.traceback_text = p.tb
             show_banner = (not self.dh.available) or bool(err) or bool(p.tb) or (not p.top)
+            frame = self._frame_stack[-1] if self._frame_stack else None
+            need_pause = bool(frame is not None and (frame.replay_caller or frame.direct_parent_return))
             if self._pause_exc_registered:
                 if show_banner:
                     try:
                         from IPython.display import display
 
-                        display(card, metadata={"litlib_frame": self._frame_stack[-1].frame_id})
+                        display(card, metadata={"litlib_frame": frame.frame_id if frame else ""})
                     except Exception:
                         pass
-                raise _LitlibPause() from None
+                if need_pause or show_banner:
+                    raise _LitlibPause() from None
+                return None
             return card if show_banner else None
 
     async def _aschedule_post_run(self, fn: Any) -> None:

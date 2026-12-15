@@ -300,6 +300,14 @@ class _FramesMixin:
 
             async def _focus_body() -> None:
                 if self._frame_stack and self._frame_stack[-1] is frame:
+                    if (
+                        self.ip is not None
+                        and frame.assign_target
+                        and frame.assign_target not in frame.inputs_bound
+                    ):
+                        self.ip.user_ns.pop(frame.assign_target, None)
+                    if not error_summary:
+                        await self._aclear_caller_banner(frame.caller_msgid, frame.frame_id)
                     await self.dh.focus_cell(
                         focus_msgid,
                         edit=(focus_msgid != header_msgid),
@@ -327,13 +335,19 @@ class _FramesMixin:
             msg = await self.dh._acall("read_msgid", caller_msgid, raw_outputs=True)
             outputs = (msg or {}).get("output") or []
             if isinstance(outputs, list):
-                for i, out in enumerate(outputs):
-                    if isinstance(out, dict) and out.get("metadata", {}).get("litlib_frame") == frame_id:
-                        end = i + 1
-                        if end < len(outputs) and isinstance(outputs[end], dict) and outputs[end].get("ename") == "_LitlibPause":
-                            end += 1
-                        await self.dh.update_msg(caller_msgid, output=json.dumps(outputs[:i] + outputs[end:]))
-                        break
+                kept = [
+                    out
+                    for out in outputs
+                    if not (
+                        isinstance(out, dict)
+                        and (
+                            out.get("metadata", {}).get("litlib_frame") == frame_id
+                            or out.get("ename") == "_LitlibPause"
+                        )
+                    )
+                ]
+                if len(kept) != len(outputs):
+                    await self.dh.update_msg(caller_msgid, output=json.dumps(kept) if kept else "")
         except Exception:
             pass
 
