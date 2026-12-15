@@ -2926,6 +2926,50 @@ def test_export_makes_package_immediately_importable(tmp_path: Path, monkeypatch
             sys.modules.pop(k, None)
 
 
+def test_prompt_between_return_and_footer_folds_cleanly(tmp_path: Path) -> None:
+    """A Prompt cell placed between `%return` and `#### ↰ end` (so AI sees the whole frame) is saved and cleaned up on `%return`."""
+    import asyncio
+
+    dh = MockDialogHelper()
+    caller_mid = dh.add_msg("y = $demo_fn(x)", msg_type="code")
+    dh.current_id = caller_mid
+    ip = MockIPython()
+    ip.user_ns["x"] = 5
+    rt = LitlibRuntime(root_dir=tmp_path, ip=ip, dialoghelper=dh)
+
+    async def _run() -> None:
+        await rt.acall("demo_fn", 5, _arg_names=("x",), _assign="y")
+        # Find the inserted `%return` cell and footer
+        ret_mid = next(m["id"] for m in dh.find_msgs(include_skipped=True) if str(m["content"]).startswith("%return"))
+        dh.update_msg(ret_mid, content="%return x * 10")
+        # Place a Prompt cell AFTER `%return` and BEFORE `#### ↰ end` so the AI sees `%return` too
+        prompt_mid = dh.add_msg(
+            "Check the implementation and `%return` above.",
+            msg_type="prompt",
+            msgid=ret_mid,
+            position="after",
+            output="Looks great — returns x * 10.",
+        )
+        assert prompt_mid in [m["id"] for m in dh.find_msgs(include_skipped=True)]
+
+        dh.current_id = ret_mid
+        val = await rt.aemit(50, _return_msgid=ret_mid)
+        assert val == 50
+
+        # The main dialog must have ONLY the caller cell left (Prompt + footer folded cleanly!)
+        remaining_ids = [m["id"] for m in dh.find_msgs(include_skipped=True)]
+        assert remaining_ids == [caller_mid]
+
+        # And the saved notebook preserves the Prompt cell while still compiling/running cleanly!
+        saved = read_notebook(tmp_path / "notebooks" / "demo_fn.ipynb")
+        saved_msgs = notebook_to_messages(saved)
+        assert any(m["msg_type"] == "prompt" and "Looks great" in m["output"] for m in saved_msgs)
+        assert rt.call("demo_fn", 7) == 70
+
+    asyncio.run(_run())
+
+
+
 
 
 

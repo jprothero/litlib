@@ -367,19 +367,32 @@ class _FramesMixin:
             return [], list(frame.inserted_msgids)
 
         curr_mid = return_msgid or await self.dh.current_msgid()
-        end_idx = start_idx
-        for i in range(start_idx + 1, len(all_msgs)):
-            mid = all_msgs[i].get("id")
-            if mid == frame.caller_msgid:
-                break
-            if mid in frame.inserted_msgids:
-                end_idx = i
-            if mid == curr_mid:
-                if include_all_inserted:
-                    end_idx = max(end_idx, i)
-                elif any(parse_return_line(ln) is not None for ln in str(all_msgs[i].get("content") or "").splitlines()):
-                    end_idx = i
+        footer_idx: int | None = None
+        if frame.footer_msgid:
+            for i in range(start_idx + 1, len(all_msgs)):
+                mid = str(all_msgs[i].get("id") or "")
+                if mid == frame.caller_msgid:
                     break
+                if mid == frame.footer_msgid:
+                    footer_idx = i
+                    break
+
+        if footer_idx is not None:
+            end_idx = footer_idx
+        else:
+            end_idx = start_idx
+            for i in range(start_idx + 1, len(all_msgs)):
+                mid = all_msgs[i].get("id")
+                if mid == frame.caller_msgid:
+                    break
+                if mid in frame.inserted_msgids:
+                    end_idx = i
+                if mid == curr_mid:
+                    if include_all_inserted:
+                        end_idx = max(end_idx, i)
+                    elif any(parse_return_line(ln) is not None for ln in str(all_msgs[i].get("content") or "").splitlines()):
+                        end_idx = i
+                        break
 
         frame_msgs = all_msgs[start_idx : end_idx + 1]
         all_ids = [str(m.get("id") or "") for m in frame_msgs if m.get("id")]
