@@ -126,13 +126,13 @@ class _FramesMixin:
         footer_msgid: str | None = None
         focus_msgid: str | None = None
         had_inputs_cell = False
-        footer_text = f"#### ↰ end `${call_name}` (`%return` / `%revert`)"
+        footer_text = f"#### ↰ `${call_name}`"
         if self.dh.available:
-            status_tag = f"error: {error_summary}" if error_summary else ("editing" if is_edit else "new")
             eff_ret_disp = call_return_type or existing_ret_type
             sig_disp = f"({inputs_spec})" if inputs_spec else "()"
             if eff_ret_disp:
                 sig_disp = f"{sig_disp} -> {eff_ret_disp}"
+            err_suffix = f" ({error_summary})" if error_summary else ""
             eff_parsed_in = parse_inputs_spec(inputs_spec, style="meta")
             input_mismatches = self._detect_input_mismatches(
                 eff_parsed_in, inputs_bound, self.ip.user_ns if self.ip is not None else None
@@ -142,7 +142,8 @@ class _FramesMixin:
                 if input_mismatches
                 else ""
             )
-            header_text = f"#### ↳ `${call_name}{sig_disp}` ({status_tag}){mismatch_line}"
+            header_text = f"#### ↳ `${call_name}{sig_disp}`{err_suffix}{mismatch_line}"
+            footer_text = f"#### ↰ `${call_name}{sig_disp}`"
             anchor = caller_msgid
             header_msgid = await self.dh.add_msg(
                 header_text,
@@ -899,15 +900,15 @@ class _FramesMixin:
         frame.inputs_spec = new_spec
         self._save_checkpoint()
 
-        # Refresh unfolded frame header (and explicit `# inputs:` cell if present) live in SolveIt
+        # Refresh unfolded frame header & footer (and explicit `# inputs:` cell if present) live in SolveIt
         if self.dh.available:
             sig_disp = f"({new_spec})" if new_spec else "()"
             if frame.return_type:
                 sig_disp = f"{sig_disp} -> {frame.return_type}"
             if frame.header_msgid:
-                status_tag = "editing" if frame.explicit_edit or frame.nb_path.is_file() else "new"
-                new_header = f"#### ↳ `${frame.call_name}{sig_disp}` ({status_tag})"
-                await self.dh.update_msg(frame.header_msgid, content=new_header)
+                await self.dh.update_msg(frame.header_msgid, content=f"#### ↳ `${frame.call_name}{sig_disp}`")
+            if frame.footer_msgid:
+                await self.dh.update_msg(frame.footer_msgid, content=f"#### ↰ `${frame.call_name}{sig_disp}`")
             if frame.had_inputs_cell:
                 msgs_in_frame, _ = await self._acollect_frame_slice(frame, include_all_inserted=True)
                 for m in msgs_in_frame:

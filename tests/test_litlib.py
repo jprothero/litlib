@@ -492,7 +492,7 @@ def test_inline_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     header_m, body_m, footer_m = dh.msgs[3:6]
     assert header_m["msg_type"] == "note" and "$clean_pos(raw)" in header_m["content"]
     assert body_m["content"] == ""
-    assert footer_m["msg_type"] == "note" and "↰ end `$clean_pos`" in footer_m["content"]
+    assert footer_m["msg_type"] == "note" and footer_m["content"] == "#### ↰ `$clean_pos(raw)`"
     # Focus JS waits for the last inserted cell (closing bookend) and aligns the caller `$` cell to the top
     assert dh.browser_scripts
     focus_js = dh.browser_scripts[-1]
@@ -749,7 +749,7 @@ def test_default_delete_body_focus_and_multi_dollar_pause_auto_resume(tmp_path: 
     header_m, body_m, footer_m = dh.msgs[1], dh.msgs[2], dh.msgs[3]
     assert "$step1(x)" in header_m["content"]
     assert body_m["content"] == ""
-    assert "↰ end `$step1`" in footer_m["content"]
+    assert footer_m["content"] == "#### ↰ `$step1(x)`"
     assert dh.last_added_id == body_m["id"]
     assert dh.browser_scripts and json.dumps(body_m["id"]) in dh.browser_scripts[-1]
     assert "const wantEdit = true;" in dh.browser_scripts[-1]
@@ -3057,9 +3057,11 @@ def test_percent_arg_pulls_parent_var_updates_signature_and_caller(tmp_path: Pat
     assert ip.user_ns["scale"] == 10.0
     assert ip.user_ns["offset"] == 1.0
 
-    # Header note updated live with the new signature!
+    # Header & footer bookends both updated live symmetrically with the new signature!
     hdr = next(m for m in dh.msgs if (m.get("meta") or {}).get("litlib_role") == "header")
-    assert "$stats.scale_xs(xs: list[float], scale: float, offset: float = 1.0) -> list[float]" in hdr["content"]
+    ftr = next(m for m in dh.msgs if (m.get("meta") or {}).get("litlib_role") == "footer")
+    assert hdr["content"] == "#### ↳ `$stats.scale_xs(xs: list[float], scale: float, offset: float = 1.0) -> list[float]`"
+    assert ftr["content"] == "#### ↰ `$stats.scale_xs(xs: list[float], scale: float, offset: float = 1.0) -> list[float]`"
 
     # Finish with `%return` in a second cell (and also test inline `%arg` stripping!)
     ret_mid = dh.add_msg("%return [x * scale + offset for x in xs]", msg_type="code", msgid=body_m["id"], position="after")
