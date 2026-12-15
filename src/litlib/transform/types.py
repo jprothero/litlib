@@ -22,6 +22,8 @@ _MAGIC_RETURN = re.compile(r"^[ \t]*%return(?:[ \t]+(?P<rest>.*))?$")
 
 _MAGIC_REVERT = re.compile(r"^[ \t]*%revert[ \t]*$")
 
+_MAGIC_ARG = re.compile(r"^[ \t]*%arg(?:[ \t]+(?P<spec>.*))?$")
+
 _MAGIC_CONFIG = re.compile(r"^[ \t]*%litlib_config(?:[ \t]+(?P<rest>.*))?$")
 
 @dataclass(frozen=True)
@@ -283,4 +285,4 @@ def _extract_call_arg_meta(args_src: str) -> tuple[tuple[str, ...], tuple[str, .
             names.append("")
     return tuple(names), tuple(kw_literals)
 
-__all__ = ['_IDENT_START', '_DOTTED_NAME', '_SIMPLE_ASSIGN', '_COMMENT_INPUTS', '_MAGIC_INPUTS', '_MAGIC_RETURN', '_MAGIC_REVERT', '_MAGIC_CONFIG', 'ParamSpec', 'ParsedInputs', 'ParsedReturn', '_skip_string', '_scan_balanced_parens', '_split_top_level_commas', '_is_scalar_literal_ast', '_split_top_level_colon_and_eq', '_strip_call_arg_annotations', '_scan_call_return_type', '_extract_call_arg_meta']
+__all__ = ['_IDENT_START', '_DOTTED_NAME', '_SIMPLE_ASSIGN', '_COMMENT_INPUTS', '_MAGIC_INPUTS', '_MAGIC_RETURN', '_MAGIC_REVERT', '_MAGIC_ARG', '_MAGIC_CONFIG', 'ParamSpec', 'ParsedInputs', 'ParsedReturn', '_skip_string', '_scan_balanced_parens', '_split_top_level_commas', '_is_scalar_literal_ast', '_split_top_level_colon_and_eq', '_strip_call_arg_annotations', '_scan_call_return_type', '_extract_call_arg_meta']

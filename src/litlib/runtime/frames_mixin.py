@@ -8,7 +8,7 @@ from ..resolver.codec import extract_notebook_signature, messages_to_notebook, n
 from ..resolver.compiler import compile_notebook
 from ..resolver.paths import _EXPORT_DIRECTIVE
 from ..transform.parsers import parse_inputs_cell, parse_inputs_spec, parse_return_line
-from ..transform.rewriter import ipython_input_transformer
+from ..transform.rewriter import append_args_to_dollar_call, ipython_input_transformer, is_arg_line
 from ..transform.types import ParsedInputs
 from .bridge import ActiveFrame, _LitlibAnswer, _LitlibCard, _LitlibPause, _is_direct_return_call, _is_ipython_internal_key, _needs_caller_replay, _run_now
 
@@ -549,6 +549,20 @@ class _FramesMixin:
             await self._aschedule_post_run(_cleanup_ai_ui)
             return eff_value
 
+        # Strip ephemeral `%arg ...` lines from saved code cells (dropping cells that held only `%arg`)
+        if to_save:
+            cleaned_save: list[dict[str, Any]] = []
+            for m in to_save:
+                if m.get("msg_type", "code") == "code":
+                    raw_lines = str(m.get("content") or "").splitlines()
+                    if any(is_arg_line(ln) for ln in raw_lines):
+                        kept = [ln for ln in raw_lines if not is_arg_line(ln)]
+                        if not "\n".join(kept).strip():
+                            continue
+                        m = {**m, "content": "\n".join(kept)}
+                cleaned_save.append(m)
+            to_save = cleaned_save
+
         # Validate `# inputs:` and `%return expr -> T` BEFORE saving or closing the frame so mismatches keep it open!
         live_ns = self.ip.user_ns if self.ip is not None else None
         explicit_pi: ParsedInputs | None = None
@@ -659,6 +673,18 @@ class _FramesMixin:
                 except Exception:
                     pass
                 await self.dh.focus_cell(target_mid, edit=False, stay_mid=frame.caller_msgid, frame_id=frame.frame_id)
+
+            if frame.added_args and frame.caller_msgid:
+                cmsg_patch = await self.dh.read_msg_by_id(frame.caller_msgid)
+                if isinstance(cmsg_patch, dict):
+                    old_caller = str(cmsg_patch.get("content") or "")
+                    new_caller = append_args_to_dollar_call(
+                        old_caller, frame.raw_call_name or frame.call_name, frame.added_args
+                    )
+                    if new_caller == old_caller and frame.raw_call_name and frame.raw_call_name != frame.call_name:
+                        new_caller = append_args_to_dollar_call(old_caller, frame.call_name, frame.added_args)
+                    if new_caller != old_caller:
+                        await self.dh.update_msg(frame.caller_msgid, content=new_caller)
 
             if (frame.direct_parent_return or frame.replay_caller) and frame.caller_msgid:
                 # Preserve `$!child` verbatim in literate notebooks (compiled `$parent()` ignores `!`,
@@ -788,5 +814,119 @@ class _FramesMixin:
     def revert(self) -> _LitlibCard:
         """Sync `%revert` for non-top-level code; top-level cells await `arevert()`."""
         return _run_now(self.arevert())
+
+    async def aarg(self, spec: str) -> _LitlibCard:
+        """Pull parent-scope variable(s) into the active inline frame's isolated RAM and signature (`%arg name[: Type][= default]`)."""
+        if not self._frame_stack:
+            raise RuntimeError("litlib: `%arg` can only be used inside an active inline `$` frame.")
+        spec_clean = (spec or "").strip()
+        if not spec_clean:
+            raise ValueError("litlib: usage `%arg name[: Type][= default]` (e.g. `%arg scale` or `%arg scale: float`).")
+        parsed_new = parse_inputs_spec(spec_clean, style="meta")
+        if not parsed_new.params:
+            raise ValueError(f"litlib: could not parse `%arg {spec_clean}`.")
+
+        frame = self._frame_stack[-1]
+        live_ns = self.ip.user_ns if self.ip is not None else {}
+        cur_parsed = parse_inputs_spec(frame.inputs_spec, style="meta") if frame.inputs_spec.strip() else ParsedInputs((), "", "meta")
+        merged_tuples: list[tuple[str, str | None, str | None]] = [
+            (p.name, p.annotation, p.default_expr) for p in cur_parsed.params
+        ]
+        bound_labels: list[str] = []
+        to_bind: list[tuple[str, Any, bool, str | None]] = []
+
+        for p in parsed_new.params:
+            found_in_parent = False
+            val: Any = None
+            for outer in reversed(self._frame_stack):
+                if p.name in outer.saved_ns:
+                    val = outer.saved_ns[p.name]
+                    found_in_parent = True
+                    break
+            if not found_in_parent:
+                if p.default_expr is not None:
+                    val = eval(p.default_expr, live_ns, live_ns)
+                elif p.name in frame.inputs_bound:
+                    val = frame.inputs_bound[p.name]
+                else:
+                    raise NameError(
+                        f"litlib: `{p.name}` is not defined in the parent scope "
+                        f"(provide a default like `%arg {p.name}=...` or define it first)."
+                    )
+            if p.annotation:
+                self._validate_input_annotations(
+                    frame.call_name,
+                    parse_inputs_spec(p.format_param(), style="meta"),
+                    {p.name: val},
+                    live_ns,
+                )
+            to_bind.append((p.name, val, found_in_parent, p.default_expr))
+            bound_labels.append(p.format_param())
+
+            # Merge into signature (updating existing param in place, or keeping non-defaulted params before defaulted ones)
+            existing_idx = next((idx for idx, item in enumerate(merged_tuples) if item[0] == p.name), None)
+            if existing_idx is not None:
+                old_nm, old_ann, old_def = merged_tuples[existing_idx]
+                merged_tuples[existing_idx] = (
+                    old_nm,
+                    p.annotation if p.annotation is not None else old_ann,
+                    p.default_expr if p.default_expr is not None else old_def,
+                )
+            elif p.default_expr is None:
+                first_def = next((idx for idx, item in enumerate(merged_tuples) if item[2] is not None), len(merged_tuples))
+                merged_tuples.insert(first_def, (p.name, p.annotation, p.default_expr))
+            else:
+                merged_tuples.append((p.name, p.annotation, p.default_expr))
+
+        new_spec = self._format_valid_signature(merged_tuples)
+        for name, val, from_parent, def_expr in to_bind:
+            if self.ip is not None:
+                self.ip.user_ns[name] = val
+            frame.inputs_bound[name] = val
+            if from_parent and def_expr is None and name not in frame.added_args:
+                frame.added_args.append(name)
+        frame.inputs_spec = new_spec
+        self._save_checkpoint()
+
+        # Refresh unfolded frame header (and explicit `# inputs:` cell if present) live in SolveIt
+        if self.dh.available:
+            sig_disp = f"({new_spec})" if new_spec else "()"
+            if frame.return_type:
+                sig_disp = f"{sig_disp} -> {frame.return_type}"
+            if frame.header_msgid:
+                status_tag = "editing" if frame.explicit_edit or frame.nb_path.is_file() else "new"
+                new_header = (
+                    f"#### ↳ `${frame.call_name}{sig_disp}` ({status_tag})\n"
+                    "Finish with `%return <expr>` or undo with `%revert`."
+                )
+                await self.dh.update_msg(frame.header_msgid, content=new_header)
+            if frame.had_inputs_cell:
+                msgs_in_frame, _ = await self._acollect_frame_slice(frame, include_all_inserted=True)
+                for m in msgs_in_frame:
+                    if m.get("msg_type", "code") == "code" and parse_inputs_cell(str(m.get("content") or "")) is not None:
+                        lines = str(m.get("content") or "").splitlines()
+                        first_ln = lines[0].strip() if lines else ""
+                        if first_ln.startswith("%%inputs"):
+                            updated_in = f"%%inputs\n{new_spec}".rstrip()
+                        else:
+                            head = f"%inputs {new_spec}".strip() if first_ln.startswith("%inputs") else f"# inputs: {new_spec}".rstrip()
+                            updated_in = "\n".join([head, *lines[1:]]) if len(lines) > 1 else head
+                        await self.dh.update_msg(str(m["id"]), content=updated_in)
+                        break
+
+        caller_note = (
+            f" Caller cell will update with `{', '.join(frame.added_args)}` on `%return`."
+            if frame.added_args
+            else ""
+        )
+        return _LitlibCard(
+            f"↳ Bound `{', '.join(bound_labels)}` into `${frame.call_name}`",
+            f"Signature is now `{frame.call_name}({new_spec})`.{caller_note}",
+            tone="indigo",
+        )
+
+    def arg(self, spec: str) -> _LitlibCard:
+        """Sync `%arg` for non-top-level code; top-level cells await `aarg()`."""
+        return _run_now(self.aarg(spec))
 
 __all__ = ['_FramesMixin']

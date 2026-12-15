@@ -583,6 +583,7 @@ class ActiveFrame:
     raw_call_name: str = ""
     had_inputs_cell: bool = False
     return_type: str | None = None
+    added_args: list[str] = field(default_factory=list)
     is_ai_scratch: bool = False
     ai_prompt: str = ""
     ai_context_hash: str = ""
@@ -605,6 +606,7 @@ class ActiveFrame:
             "raw_call_name": self.raw_call_name,
             "had_inputs_cell": self.had_inputs_cell,
             "return_type": self.return_type,
+            "added_args": list(self.added_args),
             "is_ai_scratch": self.is_ai_scratch,
             "ai_prompt": self.ai_prompt,
             "ai_context_hash": self.ai_context_hash,

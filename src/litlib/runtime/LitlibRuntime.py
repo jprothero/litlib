@@ -83,14 +83,10 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
             name = m.group(1) if m else None
         if not name or not any(name in f.saved_ns for f in self._frame_stack):
             return None
-        frame = self._frame_stack[-1]
-        existing_args = frame.inputs_spec.strip()
-        suggested = f"{existing_args}, {name}" if existing_args else name
-        prefix = "$!" if frame.nb_path.is_file() else "$"
         return (
             f"litlib isolated scope: `{name}` exists in the parent scope, "
             f"but sub-notebooks cannot read parent globals. "
-            f"Run `%revert` and pass it as an argument (e.g. `{prefix}{frame.call_name}({suggested})`), "
+            f"Run `%arg {name}` (or `%arg {name}: Type`) to pull it in as a parameter, "
             f"or define `{name}` inside this sub-notebook."
         )
 

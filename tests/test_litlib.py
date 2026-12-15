@@ -2997,8 +2997,7 @@ def test_isolated_scope_nameerror_hint(tmp_path: Path) -> None:
     assert len(notes) == 1
     assert "isolated scope" in notes[0]
     assert "`scale`" in notes[0]
-    assert "`%revert`" in notes[0]
-    assert "$stats.zscore(xs, scale)" in notes[0]
+    assert "`%arg scale`" in notes[0]
 
     # Genuine typo NOT in parent scope -> no misleading isolated-scope note!
     typo_err = NameError("name 'totally_unknown' is not defined", name="totally_unknown")
@@ -3011,6 +3010,84 @@ def test_isolated_scope_nameerror_hint(tmp_path: Path) -> None:
     shown.clear()
     rt._handle_custom_exc(_FakeShell(), _LitlibPause, _LitlibPause(), None)
     assert shown == []
+
+
+def test_percent_arg_pulls_parent_var_updates_signature_and_caller(tmp_path: Path) -> None:
+    """`%arg name[: Type][= default]` binds parent vars live, validates types, strips `%arg` on save, and patches caller on `%return`."""
+    from litlib.transform.rewriter import append_args_to_dollar_call
+
+    # 1. Token-safe caller patching handles positional, keyword, typed, and already-present args cleanly
+    assert append_args_to_dollar_call("res = $stats.zscore(xs)", "stats.zscore", ["scale"]) == "res = $stats.zscore(xs, scale)"
+    assert (
+        append_args_to_dollar_call("res = $stats.zscore(xs, eps=1e-8)", "stats.zscore", ["scale"])
+        == "res = $stats.zscore(xs, eps=1e-8, scale=scale)"
+    )
+    assert (
+        append_args_to_dollar_call("res = $stats.zscore(xs: list[float]) -> list[float]", "stats.zscore", ["scale"])
+        == "res = $stats.zscore(xs: list[float], scale) -> list[float]"
+    )
+    assert append_args_to_dollar_call("res = $stats.zscore(xs, scale)", "stats.zscore", ["scale"]) == "res = $stats.zscore(xs, scale)"
+
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+    ip.user_ns["xs"] = [1.0, 2.0, 3.0]
+    ip.user_ns["scale"] = 10.0
+
+    # 2. `%arg` outside an active frame raises RuntimeError cleanly
+    with pytest.raises(RuntimeError, match="active inline"):
+        ip.run_cell("%arg scale")
+
+    # 3. Unfold new typed helper `$stats.scale_xs(xs: list[float]) -> list[float]`
+    caller_src = "res = $stats.scale_xs(xs: list[float]) -> list[float]"
+    m_call = dh.add_msg(caller_src, msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell(caller_src)
+    assert "scale" not in ip.user_ns
+
+    # Type mismatch on `%arg` is rejected immediately without mutating signature
+    with pytest.raises(TypeError, match="doesn't match annotation 'str'"):
+        ip.run_cell("%arg scale: str")
+    assert "scale" not in ip.user_ns
+
+    # Pull `scale: float` from parent scope AND add a brand-new defaulted `offset: float = 1.0`
+    body_m = next(m for m in dh.msgs if (m.get("meta") or {}).get("litlib_role") == "body")
+    dh.update_msg(body_m["id"], content="%arg scale: float, offset: float = 1.0")
+    dh.current_id = body_m["id"]
+    card = ip.run_cell("%arg scale: float, offset: float = 1.0")
+    assert "scale: float" in str(card)
+    assert ip.user_ns["scale"] == 10.0
+    assert ip.user_ns["offset"] == 1.0
+
+    # Header note updated live with the new signature!
+    hdr = next(m for m in dh.msgs if (m.get("meta") or {}).get("litlib_role") == "header")
+    assert "$stats.scale_xs(xs: list[float], scale: float, offset: float = 1.0) -> list[float]" in hdr["content"]
+
+    # Finish with `%return` in a second cell (and also test inline `%arg` stripping!)
+    ret_mid = dh.add_msg("%return [x * scale + offset for x in xs]", msg_type="code", msgid=body_m["id"], position="after")
+    dh.current_id = ret_mid
+    val = ip.run_cell("%return [x * scale + offset for x in xs]")
+    assert val == [11.0, 21.0, 31.0]
+    assert ip.user_ns["res"] == [11.0, 21.0, 31.0]
+
+    # Caller cell automatically updated with `scale` (and NOT defaulted `offset`), while `%arg` cell was stripped from saved `.ipynb`!
+    caller_after = dh.read_msgid(m_call)
+    assert caller_after is not None
+    assert caller_after["content"] == "res = $stats.scale_xs(xs: list[float], scale) -> list[float]"
+
+    saved = read_notebook(tmp_path / "notebooks" / "stats" / "scale_xs.ipynb")
+    all_src = "\n".join(c.source for c in saved.cells)
+    assert "%arg" not in all_src
+    assert "# inputs: xs: list[float], scale: float, offset: float = 1.0" in all_src
+    assert ip.run_cell("$stats.scale_xs([1.0, 2.0], 5.0)") == [6.0, 11.0]
+    assert ip.run_cell("$stats.scale_xs([1.0, 2.0], 5.0, offset=2.0)") == [7.0, 12.0]
+
+    # 4. `%revert` after `%arg` leaves the caller cell untouched!
+    m_rev = dh.add_msg("r2 = $stats.tmp_fn(xs)", msg_type="code")
+    dh.current_id = m_rev
+    ip.run_cell("r2 = $stats.tmp_fn(xs)")
+    ip.run_cell("%arg scale")
+    ip.run_cell("%revert")
+    assert dh.read_msgid(m_rev)["content"] == "r2 = $stats.tmp_fn(xs)"  # type: ignore[index]
+
 
 
 

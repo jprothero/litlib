@@ -167,6 +167,14 @@ def load_ipython_extension(ip: Any) -> LitlibRuntime:
         rt._revert_magic = _revert_magic
         ip.register_magic_function(_revert_magic, "line", "revert")
 
+        def _arg_magic(line: str = "") -> Any:
+            src = "".join(ipython_input_transformer([f"%arg {line}\n"]))
+            code = compile(src, "<litlib %arg>", "eval", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+            return eval(code, ip.user_ns)
+
+        rt._arg_magic = _arg_magic
+        ip.register_magic_function(_arg_magic, "line", "arg")
+
     def litlib_search(query: str, prefix: str = "", top_k: int = 6) -> str:
         """Search reusable sub-notebooks under `notebooks/` by intent, name, or folder prefix."""
         return rt.search(query, prefix=prefix, top_k=top_k).to_markdown()

@@ -75,6 +75,7 @@ zs = $stats.zscore(xs: list[float]) -> list[float]
 | `$!stats.zscore(xs)` | Unfold existing notebook (notes, prompts, code) inline to edit |
 | `$"query"` / `$stats."query"` | Search `notebooks/` (or a prefix / opt-in `_`-folder) with BM25 + subtoken MaxSim |
 | `$` / `$.` / `$_litlib.` + `Ctrl+Space` | Autocomplete helpers, folders, and built-in `$_litlib.*` commands |
+| `%arg name[: T][= val]` | Pull a parent variable into an active inline frame's scope & signature (updates caller on `%return`) |
 | `%return expr` / `%return expr -> T` | Validate optional `-> T`, save git-clean `.ipynb`, compile, index, fold back |
 | `%revert` | Cancel an active inline edit and restore parent scope + dialog cleanly |
 | `$_litlib.*` | Built-in `search`, `read`, `extract`, `mv`, `archive`, `clean`, `export`, `docs`, `publish` |
