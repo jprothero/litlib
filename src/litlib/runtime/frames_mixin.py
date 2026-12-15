@@ -126,7 +126,7 @@ class _FramesMixin:
         footer_msgid: str | None = None
         focus_msgid: str | None = None
         had_inputs_cell = False
-        footer_text = f"#### ↰ end `${call_name}`"
+        footer_text = f"#### ↰ end `${call_name}` · `%return <expr>` · `%arg <name>` · `%revert`"
         if self.dh.available:
             status_tag = f"error: {error_summary}" if error_summary else ("editing" if is_edit else "new")
             eff_ret_disp = call_return_type or existing_ret_type
@@ -142,10 +142,7 @@ class _FramesMixin:
                 if input_mismatches
                 else ""
             )
-            header_text = (
-                f"#### ↳ `${call_name}{sig_disp}` ({status_tag})\n"
-                f"Finish with `%return <expr>` or undo with `%revert`.{mismatch_line}"
-            )
+            header_text = f"#### ↳ `${call_name}{sig_disp}` ({status_tag}){mismatch_line}"
             anchor = caller_msgid
             header_msgid = await self.dh.add_msg(
                 header_text,
@@ -895,10 +892,7 @@ class _FramesMixin:
                 sig_disp = f"{sig_disp} -> {frame.return_type}"
             if frame.header_msgid:
                 status_tag = "editing" if frame.explicit_edit or frame.nb_path.is_file() else "new"
-                new_header = (
-                    f"#### ↳ `${frame.call_name}{sig_disp}` ({status_tag})\n"
-                    "Finish with `%return <expr>` or undo with `%revert`."
-                )
+                new_header = f"#### ↳ `${frame.call_name}{sig_disp}` ({status_tag})"
                 await self.dh.update_msg(frame.header_msgid, content=new_header)
             if frame.had_inputs_cell:
                 msgs_in_frame, _ = await self._acollect_frame_slice(frame, include_all_inserted=True)
