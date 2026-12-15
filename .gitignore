@@ -11,3 +11,4 @@ build/
 *.egg-info/
 /ship/
 /_docs/
+/demo_frames/
