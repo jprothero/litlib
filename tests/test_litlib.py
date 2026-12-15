@@ -3220,7 +3220,11 @@ def test_error_unfold_seeds_debug_crash_locals(tmp_path: Path) -> None:
     code_cells = [m for m in dh.msgs if m["id"] != m_call and m["msg_type"] == "code"]
     assert len(code_cells) == 2
     assert not code_cells[0].get("output")
-    assert "OverflowError" in (code_cells[1].get("output") or "")
+    err_outputs = json.loads(code_cells[1].get("output") or "[]")
+    assert len(err_outputs) == 1 and err_outputs[0]["output_type"] == "error"
+    assert err_outputs[0]["ename"] == "OverflowError"
+    assert err_outputs[0]["evalue"] == "math range error"
+    assert any("in $ml.softmax_debug, cell 2, line 1:" in ln for ln in err_outputs[0]["traceback"])
     assert code_cells[1]["id"] in dh.browser_scripts[-1]
 
     # `%revert` cleanly restores parent scope and clears crash locals

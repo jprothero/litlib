@@ -179,18 +179,6 @@ class _LitlibCard:
         self.traceback_text = traceback_text
         self.attached_to_cell = attached_to_cell
 
-    def to_output_json(self) -> str:
-        """Serialize as a Jupyter `display_data` output list so SolveIt renders the card directly under a code cell."""
-        return json.dumps(
-            [
-                {
-                    "output_type": "display_data",
-                    "data": {"text/html": self._repr_html_(), "text/plain": repr(self)},
-                    "metadata": {},
-                }
-            ]
-        )
-
     def __repr__(self) -> str:
         base = f"{self.title}" + (f" — {self.detail}" if self.detail else "")
         return f"{base}\n{self.traceback_text}" if self.traceback_text else base

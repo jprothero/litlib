@@ -211,12 +211,27 @@ class _FramesMixin:
                         err_target_msg_idx = last_ret_idx
                     else:
                         err_target_msg_idx = code_msg_indices[-1]
-                    err_output_json = _LitlibCard(
-                        f"↳ ${call_name} — {error_summary}",
-                        "",
-                        tone="rose",
-                        traceback_text=error_tb,
-                    ).to_output_json()
+                    ename, _, evalue = error_summary.partition(": ")
+                    ename = ename.strip() or "Exception"
+                    evalue = evalue.strip()
+                    tb_lines = [
+                        "-" * 75,
+                        f"{ename:<42}Traceback (most recent call last)",
+                    ]
+                    if error_tb.strip():
+                        tb_lines.extend(error_tb.rstrip().splitlines())
+                    tb_lines.append("")
+                    tb_lines.append(f"{ename}: {evalue}" if evalue else ename)
+                    err_output_json = json.dumps(
+                        [
+                            {
+                                "output_type": "error",
+                                "ename": ename,
+                                "evalue": evalue,
+                                "traceback": tb_lines,
+                            }
+                        ]
+                    )
                 for m_idx, cell_msg in enumerate(existing_msgs):
                     cell_content = cell_msg["content"]
                     is_in_cell = cell_msg["msg_type"] == "code" and parse_inputs_cell(cell_content) is not None
