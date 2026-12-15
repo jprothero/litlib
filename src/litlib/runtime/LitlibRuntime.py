@@ -73,13 +73,56 @@ class LitlibRuntime(_TypingMixin, _AIScratchMixin, _BuiltinsMixin, _FramesMixin)
         importlib.invalidate_caches()
         return src_dir
 
+    def _format_isolated_scope_hint(self, evalue: NameError) -> str | None:
+        """If a `NameError` inside an active inline frame references a parent-scope variable, return an actionable hint."""
+        if not self._frame_stack:
+            return None
+        name = getattr(evalue, "name", None)
+        if not name:
+            m = re.search(r"name '([^']+)' is not defined", str(evalue))
+            name = m.group(1) if m else None
+        if not name or not any(name in f.saved_ns for f in self._frame_stack):
+            return None
+        frame = self._frame_stack[-1]
+        existing_args = frame.inputs_spec.strip()
+        suggested = f"{existing_args}, {name}" if existing_args else name
+        return (
+            f"litlib isolated scope: `{name}` exists in the parent scope, "
+            f"but sub-notebooks cannot read parent globals. "
+            f"Pass it explicitly (e.g. `$!{frame.call_name}({suggested})`) "
+            f"or define `{name}` inside this sub-notebook."
+        )
+
+    def _handle_custom_exc(
+        self,
+        shell: Any,
+        etype: type[BaseException],
+        evalue: BaseException,
+        tb: Any,
+        tb_offset: int | None = None,
+    ) -> None:
+        if issubclass(etype, _LitlibPause):
+            return None
+        if issubclass(etype, NameError) and isinstance(evalue, NameError):
+            hint = self._format_isolated_scope_hint(evalue)
+            if hint and hasattr(evalue, "add_note"):
+                notes = getattr(evalue, "__notes__", ()) or ()
+                if hint not in notes:
+                    evalue.add_note(hint)
+        show_tb = getattr(shell, "showtraceback", None)
+        if callable(show_tb):
+            show_tb((etype, evalue, tb), tb_offset=tb_offset)
+        else:
+            raise evalue
+        return None
+
     def register_pause_handler(self) -> None:
-        """Install a silent IPython exception handler for `_LitlibPause` (stops multi-`$` cells with zero traceback)."""
+        """Install IPython custom exception handlers for silent `_LitlibPause` and isolated-scope `NameError` hints."""
         if self.ip is None or self._pause_exc_registered:
             return
         set_exc = getattr(self.ip, "set_custom_exc", None)
         if callable(set_exc):
-            set_exc((_LitlibPause,), lambda shell, etype, evalue, tb, tb_offset=None: None)
+            set_exc((_LitlibPause, NameError), self._handle_custom_exc)
             self._pause_exc_registered = True
 
     def snapshot_baseline_ns(self) -> None:

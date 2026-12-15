@@ -2967,6 +2967,52 @@ def test_prompt_between_return_and_footer_folds_cleanly(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
+def test_isolated_scope_nameerror_hint(tmp_path: Path) -> None:
+    """Referencing a parent-scope variable inside an active inline frame attaches a helpful isolated-scope note to `NameError`."""
+    ip, dh, rt = _setup_mock_solveit(tmp_path)
+    ip.user_ns["xs"] = [1.0, 2.0, 3.0]
+    ip.user_ns["scale"] = 2.0
+
+    # Outside any inline frame -> no isolated-scope hint
+    outside_err = NameError("name 'scale' is not defined", name="scale")
+    assert rt._format_isolated_scope_hint(outside_err) is None
+
+    # Open inline frame `$stats.zscore(xs)` (`scale` is hidden in parent `saved_ns`)
+    m_call = dh.add_msg("$stats.zscore(xs)", msg_type="code")
+    dh.current_id = m_call
+    ip.run_cell("$stats.zscore(xs)")
+    assert len(rt._frame_stack) == 1
+
+    # Missing var that exists in parent scope -> actionable hint with `$!stats.zscore(xs, scale)`!
+    shown: list[tuple[Any, ...]] = []
+
+    class _FakeShell:
+        def showtraceback(self, exc_info: tuple[Any, ...], tb_offset: int | None = None) -> None:
+            shown.append(exc_info)
+
+    parent_err = NameError("name 'scale' is not defined", name="scale")
+    rt._handle_custom_exc(_FakeShell(), NameError, parent_err, None)
+    assert len(shown) == 1
+    notes = getattr(parent_err, "__notes__", [])
+    assert len(notes) == 1
+    assert "isolated scope" in notes[0]
+    assert "`scale`" in notes[0]
+    assert "$!stats.zscore(xs, scale)" in notes[0]
+
+    # Genuine typo NOT in parent scope -> no misleading isolated-scope note!
+    typo_err = NameError("name 'totally_unknown' is not defined", name="totally_unknown")
+    rt._handle_custom_exc(_FakeShell(), NameError, typo_err, None)
+    assert not getattr(typo_err, "__notes__", [])
+
+    # `_LitlibPause` remains completely silent (does not call `showtraceback`)
+    from litlib.runtime.bridge import _LitlibPause
+
+    shown.clear()
+    rt._handle_custom_exc(_FakeShell(), _LitlibPause, _LitlibPause(), None)
+    assert shown == []
+
+
+
 
 
 
