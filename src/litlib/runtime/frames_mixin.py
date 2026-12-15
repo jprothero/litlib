@@ -243,8 +243,8 @@ class _FramesMixin:
                 focus_msgid = first_body_mid or first_code_mid or header_msgid
             else:
                 # Fresh minimal scaffold:
-                # - `inputs_style="meta"` (default): 4 cells [header, body, %return, footer] (inputs stored in metadata)
-                # - `inputs_style="comment"|"magic"`: 5 cells [header, inputs, body, %return, footer]
+                # - `inputs_style="meta"` (default): 3 cells [header, body, footer] (inputs stored in metadata)
+                # - `inputs_style="comment"|"magic"`: 4 cells [header, inputs, body, footer]
                 # Always insert blank `body` LAST so SolveIt's own last-added selection lands naturally on `body`!
                 after_anchor = header_msgid
                 if self.config.inputs_style in ("comment", "magic"):
@@ -266,13 +266,6 @@ class _FramesMixin:
                     skipped=1,
                     meta={"litlib_frame": fid, "litlib_role": "footer", "litlib_call": call_name},
                 )
-                ret_mid = await self.dh.add_msg(
-                    "%return ",
-                    msg_type="code",
-                    msgid=after_anchor,
-                    position="after",
-                    meta={"litlib_frame": fid, "litlib_role": "return"},
-                )
                 body_mid = await self.dh.add_msg(
                     "",
                     msg_type="code",
@@ -280,7 +273,7 @@ class _FramesMixin:
                     position="after",
                     meta={"litlib_frame": fid, "litlib_role": "body"},
                 )
-                inserted.extend([body_mid, ret_mid, footer_msgid])
+                inserted.extend([body_mid, footer_msgid])
                 focus_msgid = body_mid
 
         frame = ActiveFrame(

@@ -487,11 +487,11 @@ def test_inline_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     with pytest.raises(NameError):
         ip.run_cell("parent_secret + 1")
 
-    # Unfolded cells (default `inputs_style="meta"`): 4 clean cells — header + blank body + `%return ` + closing bookend
-    assert len(dh.msgs) == 3 + 4
-    header_m, body_m, ret_m, footer_m = dh.msgs[3:7]
+    # Unfolded cells (default `inputs_style="meta"`): 3 clean cells — header + blank body + closing bookend
+    assert len(dh.msgs) == 3 + 3
+    header_m, body_m, footer_m = dh.msgs[3:6]
     assert header_m["msg_type"] == "note" and "$clean_pos(raw)" in header_m["content"]
-    assert body_m["content"] == "" and ret_m["content"] == "%return "
+    assert body_m["content"] == ""
     assert footer_m["msg_type"] == "note" and "↰ end `$clean_pos`" in footer_m["content"]
     # Focus JS waits for the last inserted cell (closing bookend) and aligns the caller `$` cell to the top
     assert dh.browser_scripts
@@ -501,14 +501,14 @@ def test_inline_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     assert f'"{m_call}"' in focus_js and 'block: "start"' in focus_js
     assert "const recordFrameKey = true;" in focus_js
 
-    # Author inline: add a SolveIt AI prompt + exploratory check + exported implementation
+    # Author inline: add a SolveIt AI prompt + exploratory check + exported implementation + %return cell
     m_prompt = dh.add_msg("Filter positives cleanly", msg_type="prompt", msgid=body_m["id"], output="Use a list comp.")
     dh.update_msg(body_m["id"], content="out = [x for x in raw if x > 0]", exported=1)
     dh.current_id = body_m["id"]
     ip.run_cell("out = [x for x in raw if x > 0]")
 
-    dh.update_msg(ret_m["id"], content="%return out")
-    dh.current_id = ret_m["id"]
+    ret_mid = dh.add_msg("%return out", msg_type="code", msgid=m_prompt, position="after")
+    dh.current_id = ret_mid
     ret_val = ip.run_cell("%return out")
     assert ret_val == [1, 3]
 
@@ -518,7 +518,7 @@ def test_inline_create_strict_scope_literate_save_and_collapse_vs_delete(tmp_pat
     assert "out" not in ip.user_ns  # child temp var did NOT leak to parent!
 
     # `on_return="collapse"` folded header & skipped all builder cells (reusing closing bookend as boundary!)
-    assert dh.msgs[-2]["id"] == ret_m["id"]
+    assert dh.msgs[-2]["id"] == ret_mid
     assert dh.msgs[-1]["id"] == footer_m["id"]
     assert dh.msgs[2]["id"] == m_call and not dh.msgs[2]["skipped"]
     assert dh.read_msg(id=header_m["id"])["heading_collapsed"] == 1  # type: ignore[index]
@@ -608,20 +608,20 @@ def test_revert_full_slice_and_crash_recovery(tmp_path: Path) -> None:
     ip.run_cell("$step_x(val)")
 
     assert dh.read_msg(id=m_above)["skipped"] == 0  # type: ignore[index]
-    assert len(dh.msgs) == 2 + 4  # caller + above + [header, body, %return, footer]
+    assert len(dh.msgs) == 2 + 3  # caller + above + [header, body, footer]
 
-    # 1. Running `%revert` from the middle `body` cell (ABOVE `%return`) must delete ALL frame cells including `%return` & footer!
+    # 1. Running `%revert` from the `body` cell must delete ALL frame cells including header & footer!
     body_m = dh.msgs[3]
     dh.update_msg(body_m["id"], content="%revert")
     dh.current_id = body_m["id"]
     ip.run_cell("%revert")
     assert len(rt._frame_stack) == 0
-    assert len(dh.msgs) == 2  # header, body (%revert), %return, AND footer ALL removed!
+    assert len(dh.msgs) == 2  # header, body (%revert), AND footer ALL removed!
 
     # 2. Simulate kernel restart (wipe in-memory stack!) -> `%revert` recovers cleanly from disk checkpoint!
     dh.current_id = m_call
     ip.run_cell("$step_x(val)")
-    assert len(dh.msgs) == 6
+    assert len(dh.msgs) == 5
     rt._frame_stack.clear()
     ip.run_cell("%revert")
     assert len(dh.msgs) == 2  # builder cells removed cleanly
@@ -715,7 +715,7 @@ def test_async_dialoghelper_bridge_unwraps_via_run_sync(tmp_path: Path) -> None:
     inner.current_id = m_call
     ip.run_cell("y = $double(x)")
     assert ip.user_ns["x"] == 21
-    assert len(inner.msgs) == 5  # caller + [header, body, %return, footer] (meta inputs!)
+    assert len(inner.msgs) == 4  # caller + [header, body, footer] (meta inputs!)
 
     ret_m = inner.msgs[-2]
     inner.update_msg(ret_m["id"], content="%return x * 2")
@@ -743,22 +743,21 @@ def test_default_delete_body_focus_and_multi_dollar_pause_auto_resume(tmp_path: 
     assert rt._frame_stack[0].call_name == "step1"
     assert rt._frame_stack[0].replay_caller is True
 
-    # Visual order is [caller, header, body, %return, footer] (4 builder cells with meta inputs!),
+    # Visual order is [caller, header, body, footer] (3 builder cells with meta inputs!),
     # AND `body` was added LAST + focused in edit mode!
-    assert len(dh.msgs) == 5
-    header_m, body_m, ret_m, footer_m = dh.msgs[1], dh.msgs[2], dh.msgs[3], dh.msgs[4]
+    assert len(dh.msgs) == 4
+    header_m, body_m, footer_m = dh.msgs[1], dh.msgs[2], dh.msgs[3]
     assert "$step1(x)" in header_m["content"]
     assert body_m["content"] == ""
-    assert ret_m["content"] == "%return "
     assert "↰ end `$step1`" in footer_m["content"]
     assert dh.last_added_id == body_m["id"]
     assert dh.browser_scripts and json.dumps(body_m["id"]) in dh.browser_scripts[-1]
     assert "const wantEdit = true;" in dh.browser_scripts[-1]
 
-    # Finish `$step1`: default `on_return='delete'` removes all 3 builder cells, stores `inputs="x"` in metadata,
+    # Finish `$step1` directly in `body_m`: default `on_return='delete'` removes all 3 builder cells, stores `inputs="x"` in metadata,
     # AND automatically replays `m_call` right inside post-run -> unfolding `$step2(15)` immediately!
-    dh.update_msg(ret_m["id"], content="%return x + 10")
-    dh.current_id = ret_m["id"]
+    dh.update_msg(body_m["id"], content="%return x + 10")
+    dh.current_id = body_m["id"]
     assert ip.run_cell("%return x + 10") == 15
     assert read_notebook(tmp_path / "notebooks" / "step1.ipynb").metadata["litlib"]["inputs"] == "x"
     assert dh.run_cells_calls == []
@@ -1194,7 +1193,7 @@ def test_inferred_kwarg_defaults_and_multiline_inputs_sync(tmp_path: Path) -> No
     m_var = dh.add_msg("v = $scale_var(xs, factor=f)", msg_type="code")
     dh.current_id = m_var
     ip.run_cell("v = $scale_var(xs, factor=f)")
-    assert "$scale_var(xs, factor)" in dh.msgs[-4]["content"]
+    assert "$scale_var(xs, factor)" in dh.msgs[-3]["content"]
     ip.run_cell("%revert")
 
     # 3. Preserves exact call order (never silently reorders kwargs!)
@@ -1469,7 +1468,7 @@ def test_named_arguments_matrix_create_call_and_edit(tmp_path: Path) -> None:
         m = dh.add_msg(good_call, msg_type="code")
         dh.current_id = m
         ip.run_cell(good_call)
-        assert expected_sig in dh.msgs[-4]["content"], f"{good_call} -> {dh.msgs[-4]['content']}"
+        assert expected_sig in dh.msgs[-3]["content"], f"{good_call} -> {dh.msgs[-3]['content']}"
         ip.run_cell("%revert")
         assert len(rt._frame_stack) == 0
 
@@ -1659,9 +1658,9 @@ def test_caller_output_preserved_on_replay_print_and_bare_expr(tmp_path: Path) -
     dh.current_id = m_call
     ip.run_cell('a, b = $pair(x)\nprint(f"pair={a},{b}")')
 
-    ret_m = next(m for m in dh.msgs if m["content"].strip().startswith("%return"))
-    dh.update_msg(ret_m["id"], content="%return (x, x * 2)")
-    dh.current_id = ret_m["id"]
+    body_m = dh.msgs[-2]
+    dh.update_msg(body_m["id"], content="%return (x, x * 2)")
+    dh.current_id = body_m["id"]
     ip.run_cell("%return (x, x * 2)")
 
     caller_after = dh.read_msgid(m_call)
@@ -1674,9 +1673,9 @@ def test_caller_output_preserved_on_replay_print_and_bare_expr(tmp_path: Path) -
     m_bare = dh.add_msg("$inc(x)", msg_type="code")
     dh.current_id = m_bare
     ip.run_cell("$inc(x)")
-    ret_m2 = next(m for m in dh.msgs if m["content"].strip().startswith("%return"))
-    dh.update_msg(ret_m2["id"], content="%return x + 1")
-    dh.current_id = ret_m2["id"]
+    body_m2 = dh.msgs[-2]
+    dh.update_msg(body_m2["id"], content="%return x + 1")
+    dh.current_id = body_m2["id"]
     ip.run_cell("%return x + 1")
 
     bare_after = dh.read_msgid(m_bare)
@@ -1715,13 +1714,12 @@ def test_copyable_call_snippet_tuple_types_and_strict_input_typing(tmp_path: Pat
     m_call = dh.add_msg("res = $scale(xs, factor=2.0)", msg_type="code")
     dh.current_id = m_call
     ip.run_cell("res = $scale(xs, factor=2.0)")
-    body_m = dh.msgs[-3]
-    ret_m = dh.msgs[-2]
+    body_m = dh.msgs[-2]
     dh.update_msg(body_m["id"], content="# inputs: xs: list[int], factor: flo = 2.0\nout = [x * factor for x in xs]")
     dh.current_id = body_m["id"]
     ip.run_cell("out = [x * factor for x in xs]")
-    dh.update_msg(ret_m["id"], content="%return out -> list[float]")
-    dh.current_id = ret_m["id"]
+    ret_mid = dh.add_msg("%return out -> list[float]", msg_type="code", msgid=body_m["id"], position="after")
+    dh.current_id = ret_mid
     with pytest.raises(TypeError, match="invalid input type 'flo'"):
         ip.run_cell("%return out -> list[float]")
     assert len(rt._frame_stack) == 1  # frame stayed open!
@@ -1730,7 +1728,7 @@ def test_copyable_call_snippet_tuple_types_and_strict_input_typing(tmp_path: Pat
     dh.update_msg(body_m["id"], content="# inputs: xs: list[int], factor: float = 2.0\nout = [x * float(factor) for x in xs]")
     dh.current_id = body_m["id"]
     ip.run_cell("out = [x * float(factor) for x in xs]")
-    dh.current_id = ret_m["id"]
+    dh.current_id = ret_mid
     assert ip.run_cell("%return out -> list[float]") == [2.0, 4.0, 6.0]
     assert len(rt._frame_stack) == 0
 
@@ -1824,10 +1822,11 @@ def test_inline_call_site_type_annotations(tmp_path: Path) -> None:
     assert rt._frame_stack[0].inputs_spec == "xs: list[float], factor: float = 2.0"
     hdr_new = next(m for m in dh.msgs if (m.get("meta") or {}).get("litlib_role") == "header")
     assert "-> list[float]" in hdr_new["content"]
-    ret_m = next(m for m in dh.msgs if m["content"].strip().startswith("%return"))
-    assert ret_m["content"] == "%return "
-    dh.update_msg(ret_m["id"], content="%return [x * float(factor) for x in xs]")
-    dh.current_id = ret_m["id"]
+    # Clean 3-cell new scaffold: header + blank body + footer (no empty `%return ` clutter!)
+    body_new = next(m for m in dh.msgs if (m.get("meta") or {}).get("litlib_role") == "body")
+    assert body_new["content"] == ""
+    dh.update_msg(body_new["id"], content="%return [x * float(factor) for x in xs]")
+    dh.current_id = body_new["id"]
     assert ip.run_cell("%return [x * float(factor) for x in xs]") == [2.0, 4.0, 6.0]
     saved_scale = read_notebook(tmp_path / "notebooks" / "scale.ipynb")
     assert any("-> list[float]" in c.source for c in saved_scale.cells)
@@ -2939,10 +2938,9 @@ def test_prompt_between_return_and_footer_folds_cleanly(tmp_path: Path) -> None:
 
     async def _run() -> None:
         await rt.acall("demo_fn", 5, _arg_names=("x",), _assign="y")
-        # Find the inserted `%return` cell and footer
-        ret_mid = next(m["id"] for m in dh.find_msgs(include_skipped=True) if str(m["content"]).startswith("%return"))
+        # Write `%return` in the scaffolded body cell, then place a Prompt cell AFTER it and BEFORE `#### ↰ end`
+        ret_mid = next(m["id"] for m in dh.find_msgs(include_skipped=True) if (m.get("meta") or {}).get("litlib_role") == "body")
         dh.update_msg(ret_mid, content="%return x * 10")
-        # Place a Prompt cell AFTER `%return` and BEFORE `#### ↰ end` so the AI sees `%return` too
         prompt_mid = dh.add_msg(
             "Check the implementation and `%return` above.",
             msg_type="prompt",
