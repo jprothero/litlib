@@ -18,9 +18,11 @@
 
 Call any notebook under `notebooks/` like a Python function (`$stats.zscore(xs)`). If it doesn't exist yet — or hits a runtime error — `litlib` unfolds it **inline** right below your call with your live variables bound in a strictly isolated scope. Run `%return`, and it saves a git-clean `.ipynb`, compiles a fast callable, updates search, and folds back into a single line.
 
-When you're ready to share, **`litlib export`** compiles your notebooks into a standard Python package with **zero `litlib` runtime dependency**, and **`litlib docs`** builds a plug-and-play [`fastship`](https://ship.fast.ai) docs site + `llms.txt`.
+When you're ready to reuse or share it, `$_litlib.export("stats")` compiles `notebooks/stats/` into a standard Python package with **zero `litlib` runtime dependency** — immediately importable (`from stats import zscore`) right in your next cell — and `litlib docs` builds a plug-and-play [`fastship`](https://ship.fast.ai) docs site + `llms.txt`.
 
-> **Self-hosted proof:** `litlib` v0.2 was rewritten from scratch in `litlib` itself ([`notebooks/litlib/`](notebooks/litlib/), 27 pure-`$` notebooks) and exports its own `src/litlib/` package — verified in CI by a byte-for-byte `Stage-1 == Stage-2` fixed point. Every release can build the next.
+> **Controller dialog vs. `litlib`:** A controller dialog orchestrates separate notebooks side by side. `litlib` is for when you're working **inline in one dialog** and want pieces of your exploration to graduate into a real, composable Python library + `fastship` docs — without switching tabs or copy-pasting into `.py` files.
+>
+> **Self-hosted proof:** `litlib` itself is built this way ([`notebooks/litlib/`](notebooks/litlib/), 27 pure-`$` notebooks) and exports its own `src/litlib/` package via `litlib export litlib` — verified in CI by a byte-for-byte `Stage-1 == Stage-2` fixed point.
 
 <p align="center">
   <img alt="litlib inline creation, auto-unfold debugging, and namespace search in SolveIt" src="https://raw.githubusercontent.com/jprothero/litlib/main/assets/demo.gif" width="860" />
@@ -31,7 +33,7 @@ When you're ready to share, **`litlib export`** compiles your notebooks into a s
 Run in your SolveIt terminal, then open any dialog in that folder:
 
 ```bash
-pip install litlib          # add "litlib[docs]" for local fastship HTML builds
+pip install litlib          # includes fastship automatically on Linux / SolveIt
 litlib init                 # sets up notebooks/ + managed CRAFT.ipynb cells
 ```
 
@@ -41,7 +43,7 @@ litlib init                 # sets up notebooks/ + managed CRAFT.ipynb cells
 
 - **Build & debug inline — zero tab-switching:** Call `$clean_pos(raw)` or `$!clean_pos(raw)` to author, edit, or auto-debug sub-notebooks inline with live DataFrames and tensors already in RAM — no `import_dlg`, no pickling, no browser extension.
 - **Strict scope isolation & cheaper AI dialogs:** Sub-notebooks can't silently read parent globals or leak scratch variables. Your Q&A prompts, plots, and checks stay colocated in each `.ipynb` (mark core cells `#| export` / SolveIt Export) so your main dialog stays short and clean.
-- **Standalone Python + [`fastship`](https://ship.fast.ai) docs in one step:** `litlib export` emits a pure-Python package (functions, hoisted classes, `SimpleNamespace` modules) with **zero `litlib` dependency**. `litlib docs` generates `ship.fast.ai`-style HTML docs, `llms.txt`, and auto-synced agent specs (`--spec --check`); `litlib publish` wires pytest, GitHub Actions, PyPI, and Pages.
+- **Standalone Python + [`fastship`](https://ship.fast.ai) docs in one step:** `$_litlib.export("stats")` emits a pure-Python package (functions, hoisted classes, `SimpleNamespace` modules) with **zero `litlib` dependency** and puts `src/` on `sys.path` immediately (`from stats import zscore` works in the next cell). `litlib docs` generates `ship.fast.ai`-style HTML docs, `llms.txt`, and auto-synced agent specs; `litlib publish` wires pytest, GitHub Actions, PyPI, and Pages.
 - **Built-in discovery & optional inline types:** Folder-as-namespace (`notebooks/stats/zscore.ipynb` ↔ `$stats.zscore`), BM25 + subtoken search (`$"..."`, `Ctrl+Space`), and call-site type checks (`$scale(xs: list[float], factor: float = 2.0) -> list[float]`).
 
 ---
@@ -49,15 +51,18 @@ litlib init                 # sets up notebooks/ + managed CRAFT.ipynb cells
 ## The 30-Second Loop
 
 ```python
-raw = [1, -2, 3, -4]
-cleaned = $clean_pos(raw: list[int]) -> list[int]
+xs = [1.0, 2.0, 3.0]
+zs = $stats.zscore(xs: list[float]) -> list[float]
 ```
 
-1. **Unfolds inline** because `notebooks/clean_pos.ipynb` doesn't exist yet — `raw` is bound live in an isolated Python scope right below your call.
+1. **Unfolds inline** because `notebooks/stats/zscore.ipynb` doesn't exist yet — `xs` is bound live in an isolated Python scope right below your call.
 2. **Iterate with SolveIt** using code, notes, plots, and AI prompts; toggle SolveIt's **Export** flag (`#| export`) on the cells you want compiled.
-3. **Run `%return [x for x in raw if x > 0] -> list[int]`** — validates types, saves a git-clean `.ipynb`, compiles & indexes it, collapses the inline cells, and binds `cleaned` in your dialog.
-
-Every future `$clean_pos(...)` — from any dialog — runs the compiled Python function directly.
+3. **Run `%return [(x - mu) / std for x in xs] -> list[float]`** — validates types, saves a git-clean `.ipynb`, compiles & indexes it, collapses the inline cells, and binds `zs` in your dialog.
+4. **Graduate to a real package anytime:**
+   ```python
+   $_litlib.export("stats")      # writes src/stats/zscore.py (zero litlib dependency)
+   from stats import zscore      # immediately importable in the very next cell
+   ```
 
 ---
 
