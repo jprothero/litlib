@@ -4,15 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "litlib"
-version = "0.3.0"
+version = "0.4.0"
 description = "Build a live, composable library of notebooks inside SolveIt."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-    "nbformat>=5.9",
-    "fastship; sys_platform == 'linux'",
+    "ipython>=8.18",
 ]
 
 [project.urls]
@@ -26,7 +25,7 @@ docs = ["fastship"]
 solveit = ["dialoghelper"]
 
 [project.scripts]
-litlib = "litlib.cli:main"
+litlib = "litlib.cli.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

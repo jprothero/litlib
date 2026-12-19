@@ -1,120 +1,170 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jprothero/litlib/main/assets/logo-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/jprothero/litlib/main/assets/logo-light.png" />
-    <img alt="litlib" src="https://raw.githubusercontent.com/jprothero/litlib/main/assets/logo-light.png" width="360" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.png" />
+    <img alt="litlib" src="assets/logo-light.png" width="360" />
   </picture>
 </p>
 
 <p align="center">
-  <strong>Turn <a href="https://solve.it.com">SolveIt</a> dialogs into composable Python packages &amp; <a href="https://ship.fast.ai">fastship</a> docs — without leaving your dialog.</strong>
+  <strong>Call a function before it exists. Write it right there, in your <a href="https://solve.it.com">SolveIt</a> dialog. Import it like any other.</strong>
 </p>
 
 <p align="center">
-  <a href="https://jprothero.github.io/litlib/"><strong>Docs &amp; Walkthrough</strong></a> ·
-  <a href="https://pypi.org/project/litlib/"><strong>PyPI</strong></a> ·
-  <a href="notebooks/litlib/"><strong>Self-Hosted Source</strong></a>
+  <a href="https://jprothero.github.io/litlib/"><strong>Docs</strong></a> ·
+  <a href="https://jprothero.github.io/litlib/walkthrough.html"><strong>Walkthrough</strong></a> ·
+  <a href="https://pypi.org/project/litlib/"><strong>PyPI</strong></a>
 </p>
 
-Call any notebook under `notebooks/` like a Python function (`$ml.softmax(logits)`). If it doesn't exist yet — or hits a runtime error — `litlib` unfolds it **inline** right below your call in a strictly isolated scope (with `%debug`-style crash-time locals live in RAM and a native traceback under the failing cell). Run `%return`, and it saves a git-clean `.ipynb`, compiles a fast callable, updates search, and folds back into a single line.
-
-When you're ready to reuse or share it, `$_litlib.export("ml")` compiles `notebooks/ml/` into a standard Python package with **zero `litlib` runtime dependency** — immediately importable (`from ml import softmax`, ready for SolveIt `&softmax` tools, `pytest`, or scripts) right in your next cell — and `litlib docs` builds a plug-and-play [`fastship`](https://ship.fast.ai) docs site + `llms.txt`.
-
-> **Controller dialog vs. `litlib`:** A controller dialog orchestrates separate notebooks side by side. `litlib` is for when you're working **inline in one dialog** and want pieces of your exploration to graduate into a real, composable Python library + `fastship` docs — without switching tabs or copy-pasting into `.py` files.
->
-> **Self-hosted proof:** `litlib` itself is built this way ([`notebooks/litlib/`](notebooks/litlib/), 27 pure-`$` notebooks) and exports its own `src/litlib/` package via `litlib export litlib` — verified in CI by a byte-for-byte `Stage-1 == Stage-2` fixed point.
+Put a `$` in front of a call, and litlib looks for a notebook of that name. If there is none, it opens a place to write it, right below your cell, with the values you passed. `%return` folds it away again, gives your call its answer, and leaves you two files: a notebook with everything you tried, and a plain Python module.
 
 <p align="center">
-  <img alt="litlib inline creation, %debug-style auto-unfold on OverflowError, and instant export to standalone Python in SolveIt" src="https://raw.githubusercontent.com/jprothero/litlib/main/assets/demo.gif" width="860" />
+  <img alt="In a SolveIt dialog: a call to a missing softmax opens a place to write it, folds away with the result, opens again where a larger input breaks it, and is imported as plain Python at the end" src="assets/demo.gif" width="860" />
 </p>
 
-## Quickstart
+<details>
+<summary><strong>The same thing, one step at a time</strong></summary>
 
-Run in your SolveIt terminal, then open any dialog in that folder:
+**1. Call it before it exists.** There is no softmax yet. Call it anyway, with a `$` in front.
 
-```bash
-pip install litlib          # includes fastship automatically on Linux / SolveIt
-litlib init                 # sets up notebooks/ + managed CRAFT.ipynb cells
-```
-
----
-
-## Why `litlib`
-
-- **Build & `%debug` inline — zero tab-switching:** Call `$ml.softmax(logits)` or `$!ml.softmax(logits)` to author or edit sub-notebooks inline with live DataFrames and tensors already in RAM. On a runtime error, `litlib` unfolds the failing notebook with a native traceback right under the culprit cell and crash-time locals live in RAM — no `import_dlg`, no pickling, no browser extension.
-- **Strict scope isolation & live `%arg`:** Sub-notebooks can't silently read parent globals (helpful `NameError` hint tells you when a variable lives in the parent scope, and `%arg temp = 1.0` pulls it in live without abandoning your edit). Notes, prompts, and scratch checks stay colocated in each `.ipynb` so your main dialog stays short and clean.
-- **Standalone Python + [`fastship`](https://ship.fast.ai) docs in one step:** `$_litlib.export("ml")` emits a pure-Python package (functions, hoisted classes, `SimpleNamespace` modules) with **zero `litlib` dependency** and puts `src/` on `sys.path` immediately (`from ml import softmax` works in the next cell — usable with SolveIt `&tool`, `pytest`, or scripts). `litlib docs` generates `ship.fast.ai`-style HTML docs, `llms.txt`, and auto-synced agent specs; `litlib publish` wires pytest, GitHub Actions, PyPI, and Pages.
-- **Built-in discovery & optional inline types:** Folder-as-namespace (`notebooks/stats/zscore.ipynb` ↔ `$stats.zscore`), BM25 + subtoken search (`$"..."`, `Ctrl+Space`), and call-site type checks (`$scale(xs: list[float], factor: float = 2.0) -> list[float]`).
-
----
-
-## The 30-Second Loop
+<img src="assets/walkthrough/1-call.png" width="720" alt="Call it before it exists" />
 
 ```python
 logits = [2.0, 1.0, 0.0]
 $ml.softmax(logits)
 ```
 
-1. **Unfolds inline** because `notebooks/ml/softmax.ipynb` doesn't exist yet — `logits` is bound live in an isolated Python scope right below your call.
-2. **Iterate with SolveIt** using code, notes, plots, and AI prompts; run `%return [round(e / sum(exps), 3) for e in exps]` to save a git-clean `.ipynb`, compile & index it, and fold back to `[0.665, 0.245, 0.09]`.
-3. **Hit an edge case (`$ml.softmax([1000.0, 1001.0])`):** `litlib` auto-unfolds inline with a native `OverflowError` traceback right under the failing cell and crash-time locals live in RAM. Subtract `max(logits)`, run `%return`, and it folds cleanly back to `[0.269, 0.731]`.
-4. **Graduate to a real package anytime:**
-   ```python
-   $_litlib.export("ml")         # writes src/ml/softmax.py (zero litlib dependency)
-   from ml import softmax        # immediately importable in the very next cell
-   ```
+**2. It opens right below.** litlib opens a place to write it, indented under your call, with only `logits` inside.
 
----
+<img src="assets/walkthrough/2-opens.png" width="720" alt="It opens right below" />
 
-## Cheat Sheet
+**3. Write it with real values.** Try things on the list you passed, then `%return` the result.
 
-| Syntax | What it does |
-|---|---|
-| `res = $stats.zscore(xs)` | Call compiled notebook from `notebooks/`; unfolds inline if missing or on body error |
-| `$.helper(x)` / `$..helper(x)` | Explicit relative call from the active notebook's folder |
-| `$!stats.zscore(xs)` | Unfold existing notebook (notes, prompts, code) inline to edit |
-| `$"query"` / `$stats."query"` | Search `notebooks/` (or a prefix / opt-in `_`-folder) with BM25 + subtoken MaxSim |
-| `$` / `$.` / `$_litlib.` + `Ctrl+Space` | Autocomplete helpers, folders, and built-in `$_litlib.*` commands |
-| `%arg name[: T][= val]` | Pull a parent variable into an active inline frame's scope & signature (updates caller on `%return`) |
-| `%return expr` / `%return expr -> T` | Validate optional `-> T`, save git-clean `.ipynb`, compile, index, fold back |
-| `%revert` | Cancel an active inline edit and restore parent scope + dialog cleanly |
-| `$_litlib.*` | Built-in `search`, `read`, `extract`, `mv`, `archive`, `clean`, `export`, `docs`, `publish` |
+<img src="assets/walkthrough/3-write.png" width="720" alt="Write it with real values" />
 
----
+```python
+import math
+exps = [math.exp(x) for x in logits]
+%return [round(e / sum(exps), 3) for e in exps]
+```
 
-## Live Docs & Self-Hosting Walkthrough
+**4. It folds away.** Your call gets its answer. The cells are saved as a notebook, and as plain Python in `src/`.
 
-Read the full **`fastship`-built documentation** at **[jprothero.github.io/litlib](https://jprothero.github.io/litlib/)**:
+<img src="assets/walkthrough/4-folds.png" width="720" alt="It folds away" />
 
-- **[Getting Started](https://jprothero.github.io/litlib/getting_started.html)** — 5-minute SolveIt tour from `litlib init` to standalone package export.
-- **[Architecture Walkthrough](https://jprothero.github.io/litlib/walkthrough.html)** — Start-to-finish literate tour of how `litlib` is built inside itself (`config` → `transform` → `resolver` → `index` → `exporter` → `docs` → `publisher` → `runtime` → `cli`) and exports its own `n → n+1` releases.
-- **[API Reference](https://jprothero.github.io/litlib/api/index.html)** & **[`llms.txt`](https://jprothero.github.io/litlib/llms.txt)** — Generated directly from `notebooks/litlib/`.
+```
+[0.665, 0.245, 0.09]
+```
 
----
+**5. Try something harder.**
 
-<details>
-<summary><strong>CLI reference, typing details &amp; safe CRAFT.ipynb setup</strong></summary>
+<img src="assets/walkthrough/5-harder.png" width="720" alt="Try something harder" />
 
-### CLI
-- `litlib init [--no-autoreload] [--verbose]` — create `notebooks/`, `.litlib.toml`, `.gitignore` entries, and merge 2 tagged cells into `CRAFT.ipynb` (`--force-craft` to reset, `--remove-craft` to remove)
-- `litlib export <namespace> [--out <dir>] [--force] [--dry-run]` — export pure-`$` functions, hoisted classes, and `SimpleNamespace` bundles into a standalone zero-`litlib` Python package (defaults to workspace root)
-- `litlib docs [namespace] [--out ./ship] [--build] [--preview] [--spec SPEC.md] [--check]` — generate `fastship` Markdown/HTML docs + `llms.txt` and auto-synced agent specs
-- `litlib publish <namespace> [--out <dir>] [--pypi] [--test] [--create-repo owner/repo]` — export + docs + pytest gate + GitHub Actions CI / PyPI / Pages workflows (defaults to workspace root)
-- `litlib mv <src> <dst> [--dry-run] [--force]` — move/rename notebooks or folders, token-safely rewriting `$` callers & `$prefix."query"` searches
-- `litlib archive <patterns...> [--restore] [--dry-run] [--force]` — move notebooks to `notebooks/_archive/` with live-caller warnings (`_`-prefixed paths stay private/unindexed)
-- `litlib search "<query>" [--prefix stats]` · `litlib index [--force]` · `litlib clean [paths...]`
+```python
+$ml.softmax([1000.0, 1001.0])
+```
 
-### Contracts, Multi-`$` Cells & Safety
-- **Inline types & defaults:** `$scale(xs, factor=2)` infers literal defaults; `$scale(xs: list[float], factor: float = 2.0) -> list[float]` enforces runtime type checks. Bad call-site args raise a clean `TypeError` (with a `$!` tip) without unfolding; body runtime errors auto-unfold inline with live inputs bound.
-- **Multi-`$` cells & nested `$!` edits:** Multiple `$` calls in one cell pause on the first unfold and resume automatically on `%return`; nested `%return $!step2()` unwinds cleanly through parent frames.
-- **Safe `CRAFT.ipynb` upgrades:** Hand-editing a managed cell opts it out of future overwrites (via `sha256`); `%autoreload` is skipped if you already configured it.
+**6. It opens where it broke.** The traceback is under the cell that failed, and the values that caused it are still there.
+
+<img src="assets/walkthrough/6-breaks.png" width="720" alt="It opens where it broke" />
+
+**7. Fix it there.** Subtract the largest value first, and run the cell again.
+
+<img src="assets/walkthrough/7-fix.png" width="720" alt="Fix it there" />
+
+```python
+import math
+m = max(logits)
+exps = [math.exp(x - m) for x in logits]
+%return [round(e / sum(exps), 3) for e in exps]
+```
+
+**8. Your call finishes.** The call that failed gets its answer after all. You don't run it again.
+
+<img src="assets/walkthrough/8-finishes.png" width="720" alt="Your call finishes" />
+
+```
+[0.269, 0.731]
+```
+
+**9. It was a Python package all along.** There is nothing to export or build.
+
+<img src="assets/walkthrough/9-import.png" width="720" alt="It was a Python package all along" />
+
+```python
+from ml import softmax
+softmax([1000.0, 1001.0])
+```
 
 </details>
 
----
+## Start
 
-## Contributing & License
+In your SolveIt terminal:
 
-Feedback, bug reports, example notebook libraries, and PRs are very welcome — open an [issue](https://github.com/jprothero/litlib/issues) or PR on GitHub.
+```bash
+pip install litlib
+litlib init
+```
 
-Licensed under the [Apache License 2.0](https://github.com/jprothero/litlib/blob/main/LICENSE).
+Then open a dialog in that folder and call something that doesn't exist yet. `litlib init` creates `notebooks/` and a `CRAFT.ipynb`, which loads litlib in every dialog and tells the AI how to work with it.
+
+It needs Python 3.11 or later. It also works in plain IPython: run `%load_ext litlib`, and write the function in the cells that follow.
+
+## Why
+
+- **You write with real values.** The inputs are the ones you passed, so you can look at them, plot them and try things, rather than imagine them.
+- **Functions stay separate.** Inside, only the inputs can be seen. Nothing comes to depend on a variable that happened to be in your dialog.
+- **Errors open where they happened.** A failing call opens the notebook that broke, however deep it is, with its variables as they were. Fix it, and your call finishes.
+- **Your dialog stays short.** The exploring, the notes and the dead ends are kept in the function's own notebook, not in your way.
+- **You decide.** The AI can write cells and suggest steps, but only you open, save and close a notebook.
+- **The result is plain Python.** It doesn't import litlib, and it runs without it:
+
+```python
+# src/ml/softmax.py
+import math
+
+def softmax(logits):
+    m = max(logits)
+    exps = [math.exp(x - m) for x in logits]
+    return [round(e / sum(exps), 3) for e in exps]
+```
+
+## What you can type
+
+| In a cell | What it does |
+|---|---|
+| `y = $ml.softmax(x)` | Runs `notebooks/ml/softmax.ipynb`. Opens it if it doesn't exist yet, or fails. |
+| `$!ml.softmax(x)` | Opens it to change it. |
+| `%arg temp` | Brings in a value from outside as one more input. |
+| `%return y` | Saves, closes, and gives your call its answer. |
+| `%return --stub 0` | The same, marked as a placeholder to fill in later. |
+| `%revert` | Closes without saving. |
+
+`%return` only saves what you actually ran: if a cell was edited since, it says so. `--rerun` runs everything from the top first, and `--force` saves anyway.
+
+| In Python | What it does |
+|---|---|
+| `litlib.spec()` | Shows everything there is on one page: signatures, purpose, and what calls what. |
+| `litlib.stubs()` | Lists the placeholders, so you can sketch a whole pipeline first. |
+| `litlib.mock('ml.softmax', fn)` | Replaces a notebook inside a `with` block. |
+| `litlib.use(litlib.callbacks.TypeCheckCB)` | Checks values against the types in the signature. |
+| `litlib.publish()` | Checks and exports everything, and makes it installable with `pip`. |
+| `litlib.docs()` | Writes a documentation site from your notebooks, for [fastship](https://ship.fast.ai). |
+
+`litlib publish` and `litlib docs` work in the terminal too. Neither uploads anything: they print the commands that are left for you to run.
+
+## Coming from 0.3
+
+0.4 is a rewrite, and smaller. Two things change in a notebook:
+
+- It starts with a note that has the signature in backticks: `` `(xs: list[float], factor: float = 2.0) -> list[float]` ``. To have it added, open the notebook with its inputs by name, `$!stats.scale(xs=[1.0], factor=2.0)`, and `%return`.
+- `%return x -> T` is now `%return x`. The type is in the signature.
+
+Run `litlib init` as well: it tells you which cells of an old `CRAFT.ipynb` to replace. Search, `$_litlib` commands and relative calls like `$.scale(x)` are gone. To stay on the old version, use `pip install "litlib<0.4"`.
+
+## How it is made
+
+litlib is written with itself. Its source is the notebooks in [`notebooks/litlib/`](https://github.com/jprothero/litlib/tree/main/notebooks/litlib), and a test checks that they give exactly the Python in `src/litlib/`. [How litlib was built](https://jprothero.github.io/litlib/story.html) goes through it piece by piece.
+
+Bug reports, ideas and pull requests are welcome in the [issues](https://github.com/jprothero/litlib/issues). Licensed under the [Apache License 2.0](https://github.com/jprothero/litlib/blob/main/LICENSE).

@@ -2,7 +2,7 @@ name: Deploy Docs to GitHub Pages (fastship)
 
 on:
   push:
-    branches: [main, mvp2]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[docs]"
-      - run: litlib docs litlib --out ./ship --build
+      - run: litlib docs
+      - run: ship-docs ship --strict
       - uses: actions/upload-artifact@v4
         with:
           name: fastship-docs
